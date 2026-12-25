@@ -1,54 +1,127 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   HelpCircle,
-  Sliders,
-  Users,
-  Palette,
-  Volume2,
-  MessageSquare,
-  Download,
   Radio,
   Eye,
   EyeOff,
+  ShoppingBag,
+  Cast,
 } from 'lucide-react';
 import type {
+  BodyProportions,
   CameraPreset,
   CharacterAppearance,
   ChatMessage,
-  DockTab,
+  EmoteType,
   ExpressionAction,
-  FaceTrackingFrame,
+  LiveBroadcastTarget,
   MoodState,
+  SpeechPriorityMode,
+  SpeechSource,
   StageTheme,
+  StreamPlatform,
+  StreamTab,
+  StudioTab,
+  VoiceAgeGroup,
   VoiceConfig,
+  VoiceGender,
+  VoiceModPreset,
   VTuberCharacter,
 } from './types/vtuber';
 import {
   DEFAULT_CHARACTERS,
   DEFAULT_HOTKEYS,
+  DEFAULT_PROPORTIONS,
   STAGE_CYCLE_ORDER,
+  VOICE_ACCENTS,
+  VOICE_MOD_PRESETS,
   buildCharacterLocallyFromPrompt,
 } from './data/presets';
+import { createCharacterFromKit, type StoreCharacterKit } from './data/storeCatalog';
 import { StageViewport, type StageViewportHandle } from './three/StageViewport';
-import { DockDrawer } from './components/DockDrawer';
-import { BroadcastPanel } from './components/BroadcastPanel';
+import {
+  CharacterStudioPanel,
+  type UploadedMediaPayload,
+} from './components/CharacterStudioPanel';
+import { LiveStreamPanel, type LiveStreamSessionState } from './components/LiveStreamPanel';
 import { HelpModal } from './components/HelpModal';
-import { WebcamFaceTracker } from './utils/webcamTracker';
 import { AudioLipSyncAnalyzer } from './utils/audioLipSync';
 import { TwitchChatClient } from './utils/twitchClient';
 import { CharacterSpeechEngine } from './utils/speechEngine';
+import { VoiceModulatorEngine } from './utils/voiceModulator';
+import { MicSpeechCapture } from './utils/micSpeechReply';
 
-const STORAGE_KEY_CHARS = 'kairo_stage_characters_v1';
+const STORAGE_KEY_CHARS = 'kairo_stage_characters_v3';
 const STORAGE_KEY_THEME = 'kairo_stage_theme_v1';
+
+function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberCharacter {
+  const fallback = DEFAULT_CHARACTERS[idx % DEFAULT_CHARACTERS.length];
+  const rawApp = (raw.appearance ?? {}) as Partial<CharacterAppearance>;
+  const rawVoice = (raw.voice ?? {}) as Partial<VoiceConfig>;
+  const presetKey: VoiceModPreset =
+    rawVoice.modulation?.preset && rawVoice.modulation.preset in VOICE_MOD_PRESETS
+      ? rawVoice.modulation.preset
+      : 'natural';
+  return {
+    ...fallback,
+    ...raw,
+    id: raw.id || `char-${Date.now()}-${idx}`,
+    position: raw.position ?? fallback.position,
+    mood: {
+      happiness: raw.mood?.happiness ?? 0,
+      anger: raw.mood?.anger ?? 0,
+      sadness: raw.mood?.sadness ?? 0,
+      surprise: raw.mood?.surprise ?? 0,
+    },
+    appearance: {
+      ...fallback.appearance,
+      ...rawApp,
+      species: rawApp.species ?? 'human',
+      animalKind: rawApp.animalKind ?? 'fox',
+      fruitKind: rawApp.fruitKind ?? 'strawberry',
+      bangStyle: rawApp.bangStyle ?? 'swept',
+      sleeveStyle: rawApp.sleeveStyle ?? 'full',
+      runeMarkings: rawApp.runeMarkings ?? false,
+      runeColor: rawApp.runeColor ?? '#6ee7b7',
+      proportions: {
+        ...DEFAULT_PROPORTIONS,
+        ...(rawApp.proportions ?? {}),
+      },
+    },
+    voice: {
+      accent:
+        rawVoice.accent && VOICE_ACCENTS.some((a) => a.value === rawVoice.accent)
+          ? rawVoice.accent
+          : 'en-US',
+      gender: (['female', 'male', 'neutral'] as VoiceGender[]).includes(rawVoice.gender as VoiceGender)
+        ? (rawVoice.gender as VoiceGender)
+        : fallback.voice.gender ?? 'neutral',
+      ageGroup: (['child', 'teen', 'youngAdult', 'adult', 'senior'] as VoiceAgeGroup[]).includes(
+        rawVoice.ageGroup as VoiceAgeGroup
+      )
+        ? (rawVoice.ageGroup as VoiceAgeGroup)
+        : fallback.voice.ageGroup ?? 'youngAdult',
+      voiceURI: rawVoice.voiceURI ?? '',
+      pitch: rawVoice.pitch ?? 1.0,
+      rate: rawVoice.rate ?? 1.0,
+      volume: rawVoice.volume ?? 0.9,
+      sampleName: rawVoice.sampleName,
+      modulation: {
+        ...VOICE_MOD_PRESETS[presetKey].mod,
+        ...(rawVoice.modulation ?? {}),
+      },
+    },
+  };
+}
 
 function loadInitialCharacters(): VTuberCharacter[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_CHARS);
     if (!raw) return DEFAULT_CHARACTERS;
-    const parsed = JSON.parse(raw) as VTuberCharacter[];
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    const parsed = JSON.parse(raw) as Partial<VTuberCharacter>[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((c, i) => normalizeCharacter(c, i));
+    }
   } catch {
     // ignore invalid storage
   }
@@ -73,7 +146,7 @@ export default function App() {
   const [characters, setCharacters] = useState<VTuberCharacter[]>(loadInitialCharacters);
   const [activeCharacterId, setActiveCharacterId] = useState<string>(() => {
     const list = loadInitialCharacters();
-    return list.find((c) => c.onStage)?.id ?? list[0].id;
+    return list.find((c) => c.id === 'char-verdant')?.id ?? list.find((c) => c.onStage)?.id ?? list[0].id;
   });
 
   const [stageTheme, setStageTheme] = useState<StageTheme>(() => {
@@ -89,33 +162,25 @@ export default function App() {
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('front');
   const [hudHidden, setHudHidden] = useState<boolean>(obsParams.isObsMode);
-  const [activeDockTab, setActiveDockTab] = useState<DockTab | null>(null);
-  const [broadcastPanelOpen, setBroadcastPanelOpen] = useState<boolean>(false);
+
+  // Two distinct studio panels (closed by default so the center stage starts unobstructed)
+  const [studioOpen, setStudioOpen] = useState<boolean>(false);
+  const [studioTab, setStudioTab] = useState<StudioTab>('store');
+  const [streamOpen, setStreamOpen] = useState<boolean>(false);
+  const [streamTab, setStreamTab] = useState<StreamTab>('controls');
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
 
-  // Tracking & Audio refs (kept outside React render churn for zero lag)
-  const trackingRef = useRef<FaceTrackingFrame>({
-    active: false,
-    headYaw: 0,
-    headPitch: 0,
-    headRoll: 0,
-    leftBlink: 0,
-    rightBlink: 0,
-    browRaise: 0,
-    mouthOpen: 0,
-    micLevel: 0,
-  });
+  // Audio lip-sync refs (kept outside React render churn for zero lag)
+  const micLevelRef = useRef<number>(0);
   const speechPulseRef = useRef<number>(0);
+  const samplePulseTimerRef = useRef<number | null>(null);
 
   const stageRef = useRef<StageViewportHandle | null>(null);
-  const webcamPreviewRef = useRef<HTMLCanvasElement | null>(null);
-  const trackerRef = useRef<WebcamFaceTracker | null>(null);
   const audioRef = useRef<AudioLipSyncAnalyzer | null>(null);
   const twitchRef = useRef<TwitchChatClient | null>(null);
   const speechRef = useRef<CharacterSpeechEngine | null>(null);
+  const modulatorRef = useRef<VoiceModulatorEngine | null>(null);
 
-  const [webcamOn, setWebcamOn] = useState(false);
-  const [webcamError, setWebcamError] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [micSensitivity, setMicSensitivity] = useState(1.6);
@@ -124,9 +189,11 @@ export default function App() {
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  // Voices & Speech
-  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  // Voices & Custom Samples
   const [speakingCharacterId, setSpeakingCharacterId] = useState<string | null>(null);
+  const [isRecordingSample, setIsRecordingSample] = useState(false);
+  const [voiceSavedFlash, setVoiceSavedFlash] = useState(false);
+  const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
 
   // Live Chat (Twitch + YouTube + Local)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -144,6 +211,42 @@ export default function App() {
   });
   const [autoReadChat, setAutoReadChat] = useState(false);
   const [readAuthorName, setReadAuthorName] = useState(true);
+  const [welcomeEnabled, setWelcomeEnabled] = useState(true);
+
+  // Priority Speech Queue (Subs/Likes, Mic Reply, Story, Chat)
+  const [priorityMode, setPriorityMode] = useState<SpeechPriorityMode>('engage');
+  const [queueCount, setQueueCount] = useState(0);
+  const [currentSpeechSource, setCurrentSpeechSource] = useState<SpeechSource | null>(null);
+  const speechQueueRef = useRef<Array<{ id: number; charId: string; text: string; source: SpeechSource }>>([]);
+  const currentSourceRef = useRef<SpeechSource | null>(null);
+  const nextQueueIdRef = useRef(1);
+  const priorityModeRef = useRef<SpeechPriorityMode>(priorityMode);
+  const welcomeEnabledRef = useRef(welcomeEnabled);
+  priorityModeRef.current = priorityMode;
+  welcomeEnabledRef.current = welcomeEnabled;
+
+  // Mic-to-Character Reply (SpeechRecognition)
+  const micCaptureRef = useRef<MicSpeechCapture | null>(null);
+  const [micReplyActive, setMicReplyActive] = useState(false);
+  const [micReplyTranscript, setMicReplyTranscript] = useState('');
+  const [micReplyError, setMicReplyError] = useState<string | null>(null);
+  const [micReplyAutoSpeak, setMicReplyAutoSpeak] = useState(true);
+  const micReplyAutoSpeakRef = useRef(micReplyAutoSpeak);
+  micReplyAutoSpeakRef.current = micReplyAutoSpeak;
+
+  // Direct RTMP Broadcast state (stream key never stored in App state or localStorage!)
+  const [liveSession, setLiveSession] = useState<LiveStreamSessionState>({
+    status: 'offline',
+    target: 'youtube',
+    seconds: 0,
+    bytesSent: 0,
+    error: null,
+    ffmpegAvailable: null,
+  });
+  const liveSessionIdRef = useRef<string | null>(null);
+  const liveRecorderRef = useRef<MediaRecorder | null>(null);
+  const liveMicStreamRef = useRef<MediaStream | null>(null);
+  const liveTimerRef = useRef<number | null>(null);
 
   const autoReadRef = useRef(autoReadChat);
   const readAuthorRef = useRef(readAuthorName);
@@ -191,50 +294,392 @@ export default function App() {
     }
   }, [stageTheme, obsParams.isObsMode]);
 
-  // Load browser voices
+  // Initialize Speech & Voice Modulator engines
   useEffect(() => {
-    const loadVoices = () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        setVoices(window.speechSynthesis.getVoices());
-      }
-    };
-    loadVoices();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.onvoiceschanged = loadVoices;
-      return () => {
-        window.speechSynthesis.onvoiceschanged = null;
-      };
-    }
-  }, []);
-
-  // Initialize Speech engine
-  useEffect(() => {
+    modulatorRef.current = new VoiceModulatorEngine();
+    micCaptureRef.current = new MicSpeechCapture();
     const engine = new CharacterSpeechEngine(
       (charId) => setSpeakingCharacterId(charId),
       (val) => {
         speechPulseRef.current = val;
+      },
+      (status) => {
+        if (status.note) setVoiceStatusNote(status.note);
+        else if (status.kind === 'idle') {
+          setVoiceStatusNote((prev) =>
+            prev?.startsWith('Generating') || prev?.startsWith('Speaking with') ? null : prev
+          );
+        }
       }
     );
     speechRef.current = engine;
-    return () => engine.stop();
+    return () => {
+      engine.stop();
+      micCaptureRef.current?.stop();
+      modulatorRef.current?.stopSample();
+      modulatorRef.current?.stopLiveMicMonitor();
+      if (samplePulseTimerRef.current !== null) {
+        window.clearInterval(samplePulseTimerRef.current);
+      }
+    };
   }, []);
 
-  const speakText = useCallback((charId: string, text: string) => {
-    const char = charactersRef.current.find((c) => c.id === charId);
-    if (!char || !speechRef.current) return;
-    speechRef.current.speak(char.id, text, char.voice);
+  const getPriorityRank = useCallback((source: SpeechSource, mode: SpeechPriorityMode): number => {
+    if (source === 'manual') return 100;
+    if (source === mode) return 95;
+    if (source === 'reply') return 85;
+    switch (mode) {
+      case 'mic':
+        return source === 'mic' ? 95 : source === 'engage' ? 75 : source === 'chat' ? 50 : 30;
+      case 'story':
+        return source === 'story' ? 95 : source === 'mic' ? 70 : source === 'engage' ? 55 : 30;
+      case 'chat':
+        return source === 'chat' ? 95 : source === 'engage' ? 75 : source === 'mic' ? 65 : 30;
+      case 'engage':
+      default:
+        return source === 'engage' ? 95 : source === 'mic' ? 80 : source === 'chat' ? 55 : 40;
+    }
+  }, []);
+
+  const startNextQueuedSpeech = useCallback(() => {
+    const engine = speechRef.current;
+    if (!engine) return;
+    if (speechQueueRef.current.length === 0) {
+      currentSourceRef.current = null;
+      setCurrentSpeechSource(null);
+      setQueueCount(0);
+      return;
+    }
+    const next = speechQueueRef.current.shift()!;
+    setQueueCount(speechQueueRef.current.length);
+    const char = charactersRef.current.find((c) => c.id === next.charId) ?? charactersRef.current[0];
+    if (!char) {
+      startNextQueuedSpeech();
+      return;
+    }
+    currentSourceRef.current = next.source;
+    setCurrentSpeechSource(next.source);
+    void engine.speak(char.id, next.text, char.voice, char.mood, () => {
+      startNextQueuedSpeech();
+    });
+  }, []);
+
+  const speakText = useCallback(
+    (charId: string, text: string, source: SpeechSource = 'manual') => {
+      const clean = text.trim();
+      if (!clean || !speechRef.current) return;
+
+      const mode = priorityModeRef.current;
+      const incomingRank = getPriorityRank(source, mode);
+      const currentRank = currentSourceRef.current ? getPriorityRank(currentSourceRef.current, mode) : -1;
+
+      const item = { id: nextQueueIdRef.current++, charId, text: clean, source };
+
+      // Immediate interrupt when idle or incoming item has strictly higher priority (or manual test)
+      if (!currentSourceRef.current || source === 'manual' || incomingRank > currentRank) {
+        if (source === 'manual') {
+          speechQueueRef.current = [];
+        } else {
+          // Put interrupted lower item back only if it was a story so story resumes
+          speechQueueRef.current.unshift(item);
+        }
+        setQueueCount(speechQueueRef.current.length);
+        if (source === 'manual') {
+          const char = charactersRef.current.find((c) => c.id === charId);
+          if (!char) return;
+          currentSourceRef.current = 'manual';
+          setCurrentSpeechSource('manual');
+          void speechRef.current.speak(char.id, clean, char.voice, char.mood, () => {
+            startNextQueuedSpeech();
+          });
+          return;
+        }
+        speechRef.current.stop();
+        startNextQueuedSpeech();
+        return;
+      }
+
+      // Insert into queue sorted by priority rank (FIFO within same rank)
+      const q = speechQueueRef.current;
+      let insertIdx = q.length;
+      for (let i = 0; i < q.length; i++) {
+        if (incomingRank > getPriorityRank(q[i].source, mode)) {
+          insertIdx = i;
+          break;
+        }
+      }
+      q.splice(insertIdx, 0, item);
+      // Cap queue size to stay snappy during busy streams
+      if (q.length > 30) q.length = 30;
+      setQueueCount(q.length);
+    },
+    [getPriorityRank, startNextQueuedSpeech]
+  );
+
+  const handleStopAllSpeech = useCallback(() => {
+    speechQueueRef.current = [];
+    currentSourceRef.current = null;
+    setCurrentSpeechSource(null);
+    setQueueCount(0);
+    speechRef.current?.stop();
+    modulatorRef.current?.stopSample();
+  }, []);
+
+  const handleSkipSpeech = useCallback(() => {
+    speechRef.current?.stop();
+    startNextQueuedSpeech();
+  }, [startNextQueuedSpeech]);
+
+  const handleClearSpeechQueue = useCallback(() => {
+    speechQueueRef.current = [];
+    setQueueCount(0);
   }, []);
 
   const pushChatMessage = useCallback(
     (msg: ChatMessage) => {
-      setChatMessages((prev) => [msg, ...prev].slice(0, 60));
-      if (autoReadRef.current) {
+      setChatMessages((prev) => [msg, ...prev].slice(0, 120));
+      if (autoReadRef.current && !msg.isReply) {
         const spoken = readAuthorRef.current ? `${msg.author} says: ${msg.text}` : msg.text;
-        speakText(activeCharIdRef.current, spoken);
+        speakText(activeCharIdRef.current, spoken, 'chat');
       }
     },
     [speakText]
   );
+
+  // Story reader: split paragraph into natural sentences and queue under 'story' priority
+  const handleReadStory = useCallback(
+    (storyText: string) => {
+      const sentences = storyText
+        .replace(/\r?\n+/g, ' ')
+        .split(/(?<=[.!?।])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (sentences.length === 0) return;
+      const charId = activeCharIdRef.current;
+      // Clear stale story chunks if starting a fresh story
+      speechQueueRef.current = speechQueueRef.current.filter((item) => item.source !== 'story');
+      sentences.forEach((sentence) => {
+        speakText(charId, sentence, 'story');
+      });
+    },
+    [speakText]
+  );
+
+  const handleToggleMicReply = useCallback(() => {
+    setMicReplyError(null);
+    const capture = micCaptureRef.current;
+    if (!capture) return;
+    if (micReplyActive) {
+      capture.stop();
+      setMicReplyActive(false);
+      return;
+    }
+    const activeChar = charactersRef.current.find((c) => c.id === activeCharIdRef.current);
+    const langMeta = VOICE_ACCENTS.find((a) => a.value === activeChar?.voice.accent);
+    capture.start(
+      langMeta?.browserLang ?? 'en-US',
+      (transcript, isFinal) => {
+        setMicReplyTranscript(transcript);
+        if (isFinal && micReplyAutoSpeakRef.current) {
+          speakText(activeCharIdRef.current, transcript, 'mic');
+        }
+      },
+      (active, err) => {
+        setMicReplyActive(active);
+        if (err) setMicReplyError(err);
+      }
+    );
+  }, [micReplyActive, speakText]);
+
+  const handleReplyInCharacter = useCallback(
+    (text: string, targetAuthor: string | null, postToChat: boolean) => {
+      const char = charactersRef.current.find((c) => c.id === activeCharIdRef.current);
+      if (!char) return;
+      const spokenLine = targetAuthor ? `${targetAuthor}, ${text}` : text;
+      speakText(char.id, spokenLine, 'reply');
+      if (postToChat) {
+        pushChatMessage({
+          id: `reply-${Date.now()}`,
+          platform: 'local',
+          author: `${char.name}${targetAuthor ? ` → ${targetAuthor}` : ''}`,
+          text,
+          timestamp: Date.now(),
+          isReply: true,
+        });
+      }
+    },
+    [pushChatMessage, speakText]
+  );
+
+  // Direct RTMP Broadcast start / stop handlers
+  const handleStopLiveBroadcast = useCallback(async () => {
+    if (liveTimerRef.current !== null) {
+      window.clearInterval(liveTimerRef.current);
+      liveTimerRef.current = null;
+    }
+    if (liveRecorderRef.current && liveRecorderRef.current.state !== 'inactive') {
+      try {
+        liveRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    liveRecorderRef.current = null;
+    if (liveMicStreamRef.current) {
+      liveMicStreamRef.current.getTracks().forEach((t) => t.stop());
+      liveMicStreamRef.current = null;
+    }
+    const sid = liveSessionIdRef.current;
+    liveSessionIdRef.current = null;
+    if (sid) {
+      try {
+        await fetch('/api/stream/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid }),
+        });
+      } catch {
+        // ignore network errors on stop
+      }
+    }
+    setLiveSession((prev) => ({ ...prev, status: 'offline', seconds: 0, bytesSent: 0 }));
+  }, []);
+
+  const handleStartLiveBroadcast = useCallback(
+    async (opts: {
+      target: LiveBroadcastTarget;
+      ingestUrl: string;
+      streamKey: string;
+      fps: number;
+      bitrateKbps: number;
+      includeMic: boolean;
+    }) => {
+      const canvas = stageRef.current?.getCanvas();
+      if (!canvas || typeof MediaRecorder === 'undefined') {
+        setLiveSession((prev) => ({
+          ...prev,
+          status: 'error',
+          error: 'Canvas streaming is not supported in this browser.',
+        }));
+        return;
+      }
+
+      setLiveSession((prev) => ({
+        ...prev,
+        status: 'connecting',
+        target: opts.target,
+        error: null,
+        seconds: 0,
+        bytesSent: 0,
+      }));
+
+      let micStream: MediaStream | null = null;
+      if (opts.includeMic && navigator.mediaDevices?.getUserMedia) {
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          liveMicStreamRef.current = micStream;
+        } catch {
+          micStream = null;
+        }
+      }
+
+      try {
+        const res = await fetch('/api/stream/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform: opts.target,
+            ingestUrl: opts.ingestUrl,
+            streamKey: opts.streamKey,
+            fps: opts.fps,
+            bitrateKbps: opts.bitrateKbps,
+            hasAudio: Boolean(micStream),
+          }),
+        });
+        const data = (await res.json()) as { sessionId?: string; error?: string };
+        if (!res.ok || !data.sessionId) {
+          if (micStream) micStream.getTracks().forEach((t) => t.stop());
+          liveMicStreamRef.current = null;
+          setLiveSession((prev) => ({
+            ...prev,
+            status: 'error',
+            error: data.error || 'Could not start live stream relay.',
+          }));
+          return;
+        }
+
+        const sessionId = data.sessionId;
+        liveSessionIdRef.current = sessionId;
+
+        const stream = canvas.captureStream(opts.fps);
+        if (micStream) {
+          micStream.getAudioTracks().forEach((track) => stream.addTrack(track));
+        }
+
+        const preferred = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'];
+        const mimeType = preferred.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+        const recorder = new MediaRecorder(stream, {
+          ...(mimeType ? { mimeType } : {}),
+          videoBitsPerSecond: opts.bitrateKbps * 1000,
+        });
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size === 0 || liveSessionIdRef.current !== sessionId) return;
+          void fetch(`/api/stream/chunk?sessionId=${encodeURIComponent(sessionId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: ev.data,
+          })
+            .then(async (chunkResp) => {
+              if (!chunkResp.ok) {
+                const err = (await chunkResp.json().catch(() => ({}))) as { error?: string };
+                setLiveSession((prev) => ({
+                  ...prev,
+                  error: err.error || 'Live stream connection interrupted.',
+                }));
+                void handleStopLiveBroadcast();
+                return;
+              }
+              const info = (await chunkResp.json()) as { bytesSent?: number };
+              if (typeof info.bytesSent === 'number') {
+                setLiveSession((prev) => ({ ...prev, bytesSent: info.bytesSent ?? prev.bytesSent }));
+              }
+            })
+            .catch(() => {
+              setLiveSession((prev) => ({
+                ...prev,
+                error: 'Lost connection to local stream relay.',
+              }));
+              void handleStopLiveBroadcast();
+            });
+        };
+
+        liveRecorderRef.current = recorder;
+        recorder.start(800);
+
+        setLiveSession((prev) => ({ ...prev, status: 'live', error: null, seconds: 0 }));
+        liveTimerRef.current = window.setInterval(() => {
+          setLiveSession((prev) => ({ ...prev, seconds: prev.seconds + 1 }));
+        }, 1000);
+      } catch {
+        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+        liveMicStreamRef.current = null;
+        setLiveSession((prev) => ({
+          ...prev,
+          status: 'error',
+          error: 'Could not reach the local server to start streaming.',
+        }));
+      }
+    },
+    [handleStopLiveBroadcast]
+  );
+
+  // Stop live broadcast on unmount
+  useEffect(() => {
+    return () => {
+      void handleStopLiveBroadcast();
+    };
+  }, [handleStopLiveBroadcast]);
 
   // Initialize Twitch IRC client
   useEffect(() => {
@@ -249,17 +694,9 @@ export default function App() {
     return () => client.disconnect();
   }, [pushChatMessage]);
 
-  // Sync webcam preview canvas reference when drawer renders it
-  useEffect(() => {
-    if (trackerRef.current) {
-      trackerRef.current.setPreviewCanvas(webcamPreviewRef.current);
-    }
-  }, [webcamOn, activeDockTab]);
-
-  // Cleanup tracking & audio & recording on unmount
+  // Cleanup audio & recording on unmount
   useEffect(() => {
     return () => {
-      trackerRef.current?.stop();
       audioRef.current?.stop();
       if (youtubeTimerRef.current !== null) window.clearTimeout(youtubeTimerRef.current);
       if (recordIntervalRef.current !== null) window.clearInterval(recordIntervalRef.current);
@@ -269,37 +706,16 @@ export default function App() {
     };
   }, []);
 
-  const toggleWebcam = useCallback(async () => {
-    setWebcamError(null);
-    if (!trackerRef.current) {
-      trackerRef.current = new WebcamFaceTracker((patch) => {
-        Object.assign(trackingRef.current, patch);
-      });
-    }
-    if (webcamOn) {
-      trackerRef.current.stop();
-      setWebcamOn(false);
-      return;
-    }
-    try {
-      await trackerRef.current.start();
-      trackerRef.current.setPreviewCanvas(webcamPreviewRef.current);
-      setWebcamOn(true);
-    } catch (err) {
-      setWebcamError(err instanceof Error ? err.message : 'Unable to access webcam.');
-      setWebcamOn(false);
-    }
-  }, [webcamOn]);
-
   const toggleMic = useCallback(async () => {
     setMicError(null);
     if (!audioRef.current) {
       audioRef.current = new AudioLipSyncAnalyzer((level) => {
-        trackingRef.current.micLevel = level;
+        micLevelRef.current = level;
       });
     }
     if (micOn) {
       audioRef.current.stop();
+      micLevelRef.current = 0;
       setMicOn(false);
       return;
     }
@@ -335,6 +751,26 @@ export default function App() {
     );
   }, []);
 
+  const updateActiveProportions = useCallback((patch: Partial<BodyProportions>) => {
+    setCharacters((prev) =>
+      prev.map((c) =>
+        c.id === activeCharIdRef.current
+          ? {
+              ...c,
+              appearance: {
+                ...c.appearance,
+                proportions: {
+                  ...DEFAULT_PROPORTIONS,
+                  ...(c.appearance.proportions ?? {}),
+                  ...patch,
+                },
+              },
+            }
+          : c
+      )
+    );
+  }, []);
+
   const updateActiveProfile = useCallback(
     (patch: Partial<Pick<VTuberCharacter, 'name' | 'role' | 'bio'>>) => {
       setCharacters((prev) =>
@@ -352,9 +788,141 @@ export default function App() {
     );
   }, []);
 
+  const handleSaveVoiceProfile = useCallback(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CHARS, JSON.stringify(charactersRef.current));
+    } catch {
+      // ignore
+    }
+    setVoiceSavedFlash(true);
+    setVoiceStatusNote('Voice accent and preset saved for this character.');
+    window.setTimeout(() => setVoiceSavedFlash(false), 1800);
+  }, []);
+
+  const handleUploadVoiceFile = useCallback(async (file: File) => {
+    if (!modulatorRef.current) return;
+    setVoiceStatusNote(null);
+    try {
+      const name = await modulatorRef.current.saveUploadedSample(activeCharIdRef.current, file);
+      updateActiveVoice({ sampleName: name });
+      setVoiceStatusNote(`Loaded "${name}" with live modulation.`);
+    } catch {
+      setVoiceStatusNote('Could not decode audio file. Try MP3, WAV, or WebM.');
+    }
+  }, [updateActiveVoice]);
+
+  const handleStartRecordSample = useCallback(async () => {
+    if (!modulatorRef.current) return;
+    setVoiceStatusNote(null);
+    try {
+      await modulatorRef.current.startRecordingSample();
+      setIsRecordingSample(true);
+      setVoiceStatusNote('Recording voice sample... click Stop Clip when done.');
+    } catch (err) {
+      setVoiceStatusNote(err instanceof Error ? err.message : 'Microphone unavailable.');
+    }
+  }, []);
+
+  const handleStopRecordSample = useCallback(async () => {
+    if (!modulatorRef.current) return;
+    try {
+      const label = await modulatorRef.current.stopRecordingSample(activeCharIdRef.current);
+      setIsRecordingSample(false);
+      updateActiveVoice({ sampleName: label });
+      setVoiceStatusNote(`Saved "${label}" — click Play to hear modulation.`);
+    } catch {
+      setIsRecordingSample(false);
+      setVoiceStatusNote('Failed to process recorded clip.');
+    }
+  }, [updateActiveVoice]);
+
+  const handlePlayVoiceSample = useCallback(() => {
+    const char = charactersRef.current.find((c) => c.id === activeCharIdRef.current);
+    if (!char || !modulatorRef.current) return;
+    const ok = modulatorRef.current.playSampleModulated(
+      char.id,
+      char.voice.modulation ?? VOICE_MOD_PRESETS.natural.mod,
+      char.voice.volume,
+      (active) => {
+        if (samplePulseTimerRef.current !== null) {
+          window.clearInterval(samplePulseTimerRef.current);
+          samplePulseTimerRef.current = null;
+        }
+        if (active) {
+          setSpeakingCharacterId(char.id);
+          samplePulseTimerRef.current = window.setInterval(() => {
+            speechPulseRef.current = 0.35 + Math.random() * 0.55;
+          }, 90);
+        } else {
+          setSpeakingCharacterId(null);
+          speechPulseRef.current = 0;
+        }
+      }
+    );
+    if (!ok) {
+      setVoiceStatusNote('Re-upload or record a voice clip in this session to preview playback.');
+    }
+  }, []);
+
   const triggerAction = useCallback((action: ExpressionAction) => {
     stageRef.current?.triggerAction(activeCharIdRef.current, action);
   }, []);
+
+  /**
+   * Triggers Like / Subscribe / Follow / Cheer / Heart CTA with flowing 3D emotes + spoken shoutout
+   * including viewer name AND streaming platform name!
+   */
+  const handleTriggerCta = useCallback(
+    (emote: EmoteType, viewerName?: string, platform?: StreamPlatform) => {
+      const charId = activeCharIdRef.current;
+      const cleanName = viewerName?.trim();
+      const platNames: Record<StreamPlatform, string> = {
+        youtube: 'YouTube',
+        twitch: 'Twitch',
+        kick: 'Kick',
+        facebook: 'Facebook',
+        instagram: 'Instagram',
+        live: 'the stream',
+      };
+      const platPhrase = platform ? ` on ${platNames[platform] ?? platform}` : '';
+      const actionMap: Record<EmoteType, ExpressionAction> = {
+        like: 'wave',
+        subscribe: 'bow',
+        follow: 'peace',
+        cheer: 'cheer',
+        heart: 'jump',
+      };
+      stageRef.current?.triggerAction(charId, actionMap[emote]);
+      stageRef.current?.spawnEmotes(charId, emote, cleanName ? 12 : 9);
+
+      if (!welcomeEnabledRef.current && cleanName) {
+        return;
+      }
+
+      const line = cleanName
+        ? emote === 'like'
+          ? `Yo ${cleanName}! Huge thanks for liking${platPhrase}! Welcome to the squad!`
+          : emote === 'subscribe'
+            ? `Huge welcome to ${cleanName}! Thank you so much for subscribing${platPhrase}!`
+            : emote === 'follow'
+              ? `Welcome in, ${cleanName}! Thanks for following${platPhrase}!`
+              : emote === 'heart'
+                ? `Sending big love right back to you, ${cleanName}${platPhrase}!`
+                : `Big cheers for ${cleanName}${platPhrase}! Let’s go chat!`
+        : emote === 'like'
+          ? `If you are enjoying the show${platPhrase}, smash that like button!`
+          : emote === 'subscribe'
+            ? `Hit subscribe and ring the bell${platPhrase} so you never miss us live!`
+            : emote === 'follow'
+              ? `Drop a follow${platPhrase} and join our crew right now!`
+              : emote === 'heart'
+                ? 'Sending love to everyone watching live!'
+                : 'Woohoo! Let’s celebrate together in chat!';
+
+      speakText(charId, line, 'engage');
+    },
+    [speakText]
+  );
 
   const cycleActiveCharacter = useCallback(() => {
     const onStage = charactersRef.current.filter((c) => c.onStage);
@@ -371,7 +939,7 @@ export default function App() {
     });
   }, []);
 
-  // Global Hotkeys
+  // Global Hotkeys (moods + gestures + Like/Subscribe/Follow/Cheer + studio controls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -411,6 +979,15 @@ export default function App() {
         case 'Q':
           triggerAction('wave');
           break;
+        case 'Z':
+          triggerAction('waveLeft');
+          break;
+        case 'X':
+          triggerAction('peace');
+          break;
+        case 'B':
+          triggerAction('bow');
+          break;
         case 'E':
           triggerAction('jump');
           break;
@@ -423,8 +1000,17 @@ export default function App() {
         case 'T':
           triggerAction('cheer');
           break;
-        case 'C':
-          void toggleWebcam();
+        case 'L':
+          handleTriggerCta('like');
+          break;
+        case 'U':
+          handleTriggerCta('subscribe');
+          break;
+        case 'O':
+          handleTriggerCta('follow');
+          break;
+        case 'K':
+          handleTriggerCta('cheer');
           break;
         case 'V':
           void toggleMic();
@@ -442,8 +1028,8 @@ export default function App() {
   }, [
     cycleActiveCharacter,
     cycleTheme,
+    handleTriggerCta,
     toggleMic,
-    toggleWebcam,
     triggerAction,
     updateActiveCharacterMood,
   ]);
@@ -464,14 +1050,27 @@ export default function App() {
     speakText(newChar.id, newChar.greeting);
   };
 
-  const handleGenerateWithAI = async (prompt: string) => {
+  const handleSpawnFromKit = (kit: StoreCharacterKit) => {
+    addCharacterToRoster(createCharacterFromKit(kit));
+  };
+
+  const handleGenerateWithAI = async (prompt: string, media?: UploadedMediaPayload | null) => {
     setAiGenerating(true);
     setAiError(null);
     try {
       const res = await fetch('/api/generate-character', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({
+          prompt,
+          media: media
+            ? {
+                kind: media.kind,
+                mimeType: media.mimeType,
+                data: media.data,
+              }
+            : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -479,6 +1078,9 @@ export default function App() {
         return;
       }
       const c = data.character;
+      const voicePresetKey: VoiceModPreset =
+        c.voicePreset && c.voicePreset in VOICE_MOD_PRESETS ? c.voicePreset : 'natural';
+      const voicePreset = VOICE_MOD_PRESETS[voicePresetKey];
       const built: VTuberCharacter = {
         id: `char-${Date.now()}`,
         name: c.name,
@@ -488,15 +1090,20 @@ export default function App() {
         position: { x: 0, z: -0.2 },
         facingYaw: 0,
         appearance: {
+          species: c.species ?? 'human',
+          animalKind: c.animalKind ?? 'fox',
+          fruitKind: c.fruitKind ?? 'strawberry',
           skinTone: c.skinTone,
           eyeColor: c.eyeColor,
           eyeStyle: c.eyeStyle,
           build: c.build,
           heightScale: c.heightScale,
           hairStyle: c.hairStyle,
+          bangStyle: c.bangStyle ?? 'swept',
           hairColor: c.hairColor,
           hairHighlight: c.hairHighlight,
           outfit: c.outfit,
+          sleeveStyle: c.sleeveStyle ?? 'full',
           outfitPrimary: c.outfitPrimary,
           outfitSecondary: c.outfitSecondary,
           bottomColor: c.bottomColor,
@@ -507,6 +1114,12 @@ export default function App() {
           handProp: c.handProp,
           blush: c.blush,
           browThickness: c.browThickness,
+          runeMarkings: c.outfit === 'arcaneMage' || c.headAccessory === 'runeHalo',
+          runeColor: c.accessoryColor || '#6ee7b7',
+          proportions: {
+            ...DEFAULT_PROPORTIONS,
+            headScale: c.species === 'fruit' ? 1.24 : 1.0,
+          },
         },
         mood: {
           happiness: c.moodHappiness,
@@ -515,10 +1128,14 @@ export default function App() {
           surprise: 0,
         },
         voice: {
+          accent: 'en-US',
+          gender: 'neutral',
+          ageGroup: 'youngAdult',
           voiceURI: '',
-          pitch: c.pitch,
-          rate: c.rate,
+          pitch: c.pitch ?? voicePreset.ttsPitch,
+          rate: c.rate ?? voicePreset.ttsRate,
           volume: 0.9,
+          modulation: { ...voicePreset.mod },
         },
         greeting: c.greeting,
       };
@@ -673,15 +1290,6 @@ export default function App() {
     a.click();
   };
 
-  const dockTabs: { id: DockTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'live', label: 'Live', icon: Sliders },
-    { id: 'characters', label: 'Characters', icon: Users },
-    { id: 'customize', label: 'Customize', icon: Palette },
-    { id: 'voice', label: 'Voice', icon: Volume2 },
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
-    { id: 'export', label: 'Export', icon: Download },
-  ];
-
   const backdropClass =
     stageTheme === 'transparent' && !obsParams.isObsMode
       ? 'obs-alpha-backdrop'
@@ -700,7 +1308,7 @@ export default function App() {
           onSelectCharacter={(id) => setActiveCharacterId(id)}
           stageTheme={stageTheme}
           cameraPreset={cameraPreset}
-          trackingRef={trackingRef}
+          micLevelRef={micLevelRef}
           speakingCharacterId={speakingCharacterId}
           speechPulseRef={speechPulseRef}
           controlsEnabled={!hudHidden}
@@ -714,19 +1322,44 @@ export default function App() {
             Kairo Stage
           </div>
 
-          <nav className="hidden sm:flex items-center gap-6 text-xs font-medium text-slate-200 pointer-events-auto">
+          <nav className="flex items-center gap-5 text-xs font-medium text-slate-200 pointer-events-auto">
             <button
-              onClick={() => setBroadcastPanelOpen((v) => !v)}
+              onClick={() => setStudioOpen((v) => !v)}
               className={`flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                broadcastPanelOpen ? 'text-amber-400' : ''
+                studioOpen ? 'text-amber-400' : ''
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Studio & Store
+            </button>
+            <button
+              onClick={() => setStreamOpen((v) => !v)}
+              className={`flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                streamOpen && streamTab !== 'goLive' ? 'text-amber-400' : ''
               }`}
             >
               <Radio className="w-3.5 h-3.5" />
-              Broadcast Panel
+              Live Stream
+            </button>
+            <button
+              onClick={() => {
+                setStreamTab('goLive');
+                setStreamOpen(true);
+              }}
+              className={`flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                liveSession.status === 'live'
+                  ? 'text-rose-400 font-semibold'
+                  : streamOpen && streamTab === 'goLive'
+                    ? 'text-amber-400'
+                    : ''
+              }`}
+            >
+              <Cast className="w-3.5 h-3.5" />
+              {liveSession.status === 'live' ? 'LIVE' : 'Go Live'}
             </button>
             <button
               onClick={() => setHelpOpen(true)}
-              className="flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="hidden sm:flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <HelpCircle className="w-3.5 h-3.5" />
               Help & Install
@@ -761,147 +1394,136 @@ export default function App() {
         </button>
       )}
 
-      {/* Transparent Broadcast Control Panel Overlay */}
-      {!hudHidden && broadcastPanelOpen && (
-        <BroadcastPanel
-          character={activeCharacter}
-          webcamOn={webcamOn}
-          micOn={micOn}
-          isRecording={isRecording}
-          stageTheme={stageTheme}
-          onToggleWebcam={() => void toggleWebcam()}
-          onToggleMic={() => void toggleMic()}
-          onToggleRecord={handleToggleRecord}
-          onChangeTheme={setStageTheme}
-          onUpdateMood={updateActiveCharacterMood}
-          onTriggerAction={triggerAction}
-          onStopSpeech={() => speechRef.current?.stop()}
-          onClose={() => setBroadcastPanelOpen(false)}
+      {/* Panel 1: Left-side Pre-Pick Store, Creation, VRoid Customization & Voice Studio */}
+      {!hudHidden && (
+        <CharacterStudioPanel
+          open={studioOpen}
+          tab={studioTab}
+          onChangeTab={setStudioTab}
+          onClose={() => setStudioOpen(false)}
+          characters={characters}
+          activeCharacter={activeCharacter}
+          onSelectCharacter={setActiveCharacterId}
+          onToggleOnStage={(id) =>
+            setCharacters((prev) => {
+              const target = prev.find((c) => c.id === id);
+              if (!target) return prev;
+              const onStageCount = prev.filter((c) => c.onStage).length;
+              if (target.onStage && onStageCount <= 1) return prev;
+              return prev.map((c) => (c.id === id ? { ...c, onStage: !c.onStage } : c));
+            })
+          }
+          onDeleteCharacter={(id) =>
+            setCharacters((prev) => {
+              if (prev.length <= 1) return prev;
+              const next = prev.filter((c) => c.id !== id);
+              if (activeCharacterId === id) {
+                setActiveCharacterId(next.find((c) => c.onStage)?.id ?? next[0].id);
+              }
+              return next;
+            })
+          }
+          onUpdateProfile={updateActiveProfile}
+          onUpdateAppearance={updateActiveAppearance}
+          onUpdateProportions={updateActiveProportions}
+          onUpdateVoice={updateActiveVoice}
+          onSaveVoiceProfile={handleSaveVoiceProfile}
+          onSpawnFromKit={handleSpawnFromKit}
+          onGenerateWithAI={handleGenerateWithAI}
+          onCreateLocally={handleCreateLocally}
+          aiGenerating={aiGenerating}
+          aiError={aiError}
+          speakingCharacterId={speakingCharacterId}
+          onSpeakText={speakText}
+          onStopSpeech={handleStopAllSpeech}
+          onUploadVoiceFile={handleUploadVoiceFile}
+          onStartRecordSample={handleStartRecordSample}
+          onStopRecordSample={handleStopRecordSample}
+          isRecordingSample={isRecordingSample}
+          onPlayVoiceSample={handlePlayVoiceSample}
+          voiceSavedFlash={voiceSavedFlash}
+          voiceStatusNote={voiceStatusNote}
         />
       )}
 
-      {/* Unified Collapsible Bottom Control Dock (Zero Viewport Occlusion) */}
+      {/* Panel 2: Right-side Translucent Live Stream Control Panel */}
       {!hudHidden && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 max-w-[96vw]">
-          {activeDockTab && (
-            <DockDrawer
-              activeTab={activeDockTab}
-              onCloseDrawer={() => setActiveDockTab(null)}
-              characters={characters}
-              activeCharacter={activeCharacter}
-              onSelectCharacter={setActiveCharacterId}
-              onToggleOnStage={(id) =>
-                setCharacters((prev) => {
-                  const target = prev.find((c) => c.id === id);
-                  if (!target) return prev;
-                  const onStageCount = prev.filter((c) => c.onStage).length;
-                  if (target.onStage && onStageCount <= 1) return prev;
-                  return prev.map((c) => (c.id === id ? { ...c, onStage: !c.onStage } : c));
-                })
-              }
-              onDeleteCharacter={(id) =>
-                setCharacters((prev) => {
-                  if (prev.length <= 1) return prev;
-                  const next = prev.filter((c) => c.id !== id);
-                  if (activeCharacterId === id) {
-                    setActiveCharacterId(next.find((c) => c.onStage)?.id ?? next[0].id);
-                  }
-                  return next;
-                })
-              }
-              onUpdateMood={updateActiveCharacterMood}
-              onUpdateAppearance={updateActiveAppearance}
-              onUpdateProfile={updateActiveProfile}
-              onUpdateVoice={updateActiveVoice}
-              onTriggerAction={triggerAction}
-              onResetPositions={() => stageRef.current?.resetPositions()}
-              cameraPreset={cameraPreset}
-              onChangeCameraPreset={setCameraPreset}
-              stageTheme={stageTheme}
-              onChangeTheme={setStageTheme}
-              webcamOn={webcamOn}
-              webcamError={webcamError}
-              onToggleWebcam={() => void toggleWebcam()}
-              onCalibrateWebcam={() => trackerRef.current?.calibrateNeutral()}
-              webcamPreviewRef={webcamPreviewRef}
-              micOn={micOn}
-              micError={micError}
-              micSensitivity={micSensitivity}
-              onChangeMicSensitivity={setMicSensitivity}
-              onToggleMic={() => void toggleMic()}
-              onGenerateWithAI={handleGenerateWithAI}
-              onCreateLocally={handleCreateLocally}
-              aiGenerating={aiGenerating}
-              aiError={aiError}
-              voices={voices}
-              speakingCharacterId={speakingCharacterId}
-              onSpeakText={speakText}
-              onStopSpeech={() => speechRef.current?.stop()}
-              chatMessages={chatMessages}
-              twitchChannel={twitchChannel}
-              onChangeTwitchChannel={setTwitchChannel}
-              twitchStatus={twitchStatus}
-              twitchNote={twitchNote}
-              onToggleTwitch={handleToggleTwitch}
-              youtubeInput={youtubeInput}
-              onChangeYoutubeInput={setYoutubeInput}
-              youtubeConnected={youtubeConnected}
-              youtubeStatusNote={youtubeStatusNote}
-              onToggleYouTube={handleToggleYouTube}
-              autoReadChat={autoReadChat}
-              onToggleAutoReadChat={() => setAutoReadChat((v) => !v)}
-              readAuthorName={readAuthorName}
-              onToggleReadAuthorName={() => setReadAuthorName((v) => !v)}
-              onAddManualChat={(author, text) =>
-                pushChatMessage({
-                  id: `local-${Date.now()}`,
-                  platform: 'local',
-                  author,
-                  text,
-                  timestamp: Date.now(),
-                })
-              }
-              onClearChat={() => setChatMessages([])}
-              isRecording={isRecording}
-              recordSeconds={recordSeconds}
-              recordFps={recordFps}
-              onChangeRecordFps={setRecordFps}
-              includeMicInRecording={includeMicInRecording}
-              onToggleIncludeMic={() => setIncludeMicInRecording((v) => !v)}
-              onToggleRecord={handleToggleRecord}
-              onSnapshot={handleSnapshot}
-              obsUrl={obsUrl}
-            />
-          )}
-
-          {/* Compact Dock Tab Strip */}
-          <div className="flex items-center gap-1 p-1.5 rounded-xl bg-[#10141e]/88 border border-white/14 shadow-2xl overflow-x-auto max-w-[94vw]">
-            {dockTabs.map(({ id, label, icon: Icon }) => {
-              const active = activeDockTab === id;
-              return (
-                <button
-                  key={id}
-                  onClick={() => setActiveDockTab((curr) => (curr === id ? null : id))}
-                  className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-200 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {label}
-                </button>
-              );
-            })}
-            <button
-              onClick={() => setActiveDockTab((curr) => (curr ? null : 'live'))}
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-              aria-label={activeDockTab ? 'Collapse dock drawer' : 'Expand dock drawer'}
-            >
-              {activeDockTab ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
+        <LiveStreamPanel
+          open={streamOpen}
+          tab={streamTab}
+          onChangeTab={setStreamTab}
+          onClose={() => setStreamOpen(false)}
+          character={activeCharacter}
+          cameraPreset={cameraPreset}
+          onChangeCameraPreset={setCameraPreset}
+          onResetPositions={() => stageRef.current?.resetPositions()}
+          onUpdateMood={updateActiveCharacterMood}
+          onTriggerAction={triggerAction}
+          onTriggerCta={handleTriggerCta}
+          welcomeEnabled={welcomeEnabled}
+          onToggleWelcomeEnabled={() => setWelcomeEnabled((v) => !v)}
+          priorityMode={priorityMode}
+          onChangePriorityMode={setPriorityMode}
+          queueCount={queueCount}
+          currentSpeechSource={currentSpeechSource}
+          onSkipSpeech={handleSkipSpeech}
+          onClearSpeechQueue={handleClearSpeechQueue}
+          onReadStory={handleReadStory}
+          micReplyActive={micReplyActive}
+          micReplyTranscript={micReplyTranscript}
+          micReplyError={micReplyError}
+          micReplyAutoSpeak={micReplyAutoSpeak}
+          onToggleMicReplyAutoSpeak={() => setMicReplyAutoSpeak((v) => !v)}
+          onToggleMicReply={handleToggleMicReply}
+          onSpeakMicTranscript={(text) => speakText(activeCharIdRef.current, text, 'mic')}
+          onReplyInCharacter={handleReplyInCharacter}
+          liveSession={liveSession}
+          onStartLiveBroadcast={handleStartLiveBroadcast}
+          onStopLiveBroadcast={handleStopLiveBroadcast}
+          micOn={micOn}
+          micError={micError}
+          micSensitivity={micSensitivity}
+          onChangeMicSensitivity={setMicSensitivity}
+          onToggleMic={() => void toggleMic()}
+          onStopSpeech={handleStopAllSpeech}
+          chatMessages={chatMessages}
+          twitchChannel={twitchChannel}
+          onChangeTwitchChannel={setTwitchChannel}
+          twitchStatus={twitchStatus}
+          twitchNote={twitchNote}
+          onToggleTwitch={handleToggleTwitch}
+          youtubeInput={youtubeInput}
+          onChangeYoutubeInput={setYoutubeInput}
+          youtubeConnected={youtubeConnected}
+          youtubeStatusNote={youtubeStatusNote}
+          onToggleYouTube={handleToggleYouTube}
+          autoReadChat={autoReadChat}
+          onToggleAutoReadChat={() => setAutoReadChat((v) => !v)}
+          readAuthorName={readAuthorName}
+          onToggleReadAuthorName={() => setReadAuthorName((v) => !v)}
+          onAddManualChat={(author, text, platform = 'local') =>
+            pushChatMessage({
+              id: `local-${Date.now()}`,
+              platform,
+              author,
+              text,
+              timestamp: Date.now(),
+            })
+          }
+          onSpeakText={speakText}
+          onClearChat={() => setChatMessages([])}
+          stageTheme={stageTheme}
+          onChangeTheme={setStageTheme}
+          isRecording={isRecording}
+          recordSeconds={recordSeconds}
+          recordFps={recordFps}
+          onChangeRecordFps={setRecordFps}
+          includeMicInRecording={includeMicInRecording}
+          onToggleIncludeMic={() => setIncludeMicInRecording((v) => !v)}
+          onToggleRecord={handleToggleRecord}
+          onSnapshot={handleSnapshot}
+          obsUrl={obsUrl}
+        />
       )}
 
       {/* Help & Local Install Modal */}

@@ -4,8 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type {
   CameraPreset,
+  EmoteType,
   ExpressionAction,
-  FaceTrackingFrame,
   StageTheme,
   VTuberCharacter,
 } from '../types/vtuber';
@@ -16,11 +16,13 @@ import {
   type AvatarRig,
 } from './avatarBuilder';
 import { buildStageEnvironment, type StageEnvironmentHandle } from './stageEnvironment';
+import { createEmoteTexture } from './textures';
 
 export interface StageViewportHandle {
   getCanvas: () => HTMLCanvasElement | null;
   captureSnapshot: () => string | null;
   triggerAction: (characterId: string, action: ExpressionAction) => void;
+  spawnEmotes: (characterId: string, emote: EmoteType, count?: number) => void;
   resetPositions: () => void;
 }
 
@@ -30,11 +32,22 @@ interface StageViewportProps {
   onSelectCharacter: (id: string) => void;
   stageTheme: StageTheme;
   cameraPreset: CameraPreset;
-  trackingRef: React.MutableRefObject<FaceTrackingFrame>;
+  micLevelRef: React.MutableRefObject<number>;
   speakingCharacterId: string | null;
   speechPulseRef: React.MutableRefObject<number>;
   controlsEnabled: boolean;
-  onCharacterMoved?: (id: string, x: number, z: number, yaw: number) => void;
+}
+
+interface FloatingEmote {
+  sprite: THREE.Sprite;
+  age: number;
+  life: number;
+  baseX: number;
+  baseZ: number;
+  speedY: number;
+  swayAmp: number;
+  swayFreq: number;
+  phase: number;
 }
 
 // Pre-allocated math helpers outside the render loop (zero GC)
@@ -62,7 +75,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       onSelectCharacter,
       stageTheme,
       cameraPreset,
-      trackingRef,
+      micLevelRef,
       speakingCharacterId,
       speechPulseRef,
       controlsEnabled,
@@ -71,7 +84,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
   ) {
     const mountRef = useRef<HTMLDivElement>(null);
 
-    // Keep latest React state in refs so WebGL scene never tears down on UI updates
     const charactersRef = useRef(characters);
     const activeIdRef = useRef(activeCharacterId);
     const themeRef = useRef(stageTheme);
@@ -93,6 +105,8 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
     const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
     const rigsRef = useRef<Map<string, AvatarRig>>(new Map());
     const stageEnvRef = useRef<StageEnvironmentHandle | null>(null);
+    const emotesRef = useRef<FloatingEmote[]>([]);
+    const emoteTexturesRef = useRef<Map<EmoteType, THREE.CanvasTexture>>(new Map());
     const camTransitioningRef = useRef(false);
     const prevPresetRef = useRef(cameraPreset);
 
@@ -110,9 +124,52 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         const rig = rigsRef.current.get(characterId);
         if (!rig) return;
         rig.actionName = action;
-        rig.actionTimer = action === 'jump' ? 0.65 : action === 'spin' ? 1.15 : 1.45;
+        rig.actionTimer = action === 'jump' ? 0.65 : action === 'spin' ? 1.15 : action === 'bow' ? 1.6 : 1.55;
         if (action === 'jump' && rig.posY <= 0.02) {
           rig.velY = 5.6;
+        }
+      },
+      spawnEmotes: (characterId: string, emote: EmoteType, count = 8) => {
+        const scene = sceneRef.current;
+        if (!scene) return;
+        const rig = rigsRef.current.get(characterId);
+        const cx = rig ? rig.root.position.x : 0;
+        const cz = rig ? rig.root.position.z : 0;
+        const startY = rig ? 1.05 * rig.baseScale : 1.05;
+
+        let tex = emoteTexturesRef.current.get(emote);
+        if (!tex) {
+          tex = createEmoteTexture(emote);
+          emoteTexturesRef.current.set(emote, tex);
+        }
+
+        for (let i = 0; i < count; i++) {
+          const mat = new THREE.SpriteMaterial({
+            map: tex,
+            transparent: true,
+            opacity: 1,
+            depthWrite: false,
+          });
+          const sprite = new THREE.Sprite(mat);
+          const angle = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+          const radius = 0.48 + Math.random() * 0.72;
+          const bx = cx + Math.cos(angle) * radius;
+          const bz = cz + Math.sin(angle) * radius * 0.65;
+          sprite.position.set(bx, startY + Math.random() * 0.45, bz);
+          sprite.scale.set(0.01, 0.01, 1);
+          scene.add(sprite);
+
+          emotesRef.current.push({
+            sprite,
+            age: -i * 0.08, // gentle staggered stream flow!
+            life: 2.3 + Math.random() * 0.9,
+            baseX: bx,
+            baseZ: bz,
+            speedY: 0.72 + Math.random() * 0.48,
+            swayAmp: 0.14 + Math.random() * 0.16,
+            swayFreq: 2.6 + Math.random() * 1.4,
+            phase: Math.random() * Math.PI * 2,
+          });
         }
       },
       resetPositions: () => {
@@ -130,7 +187,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       },
     }));
 
-    // Trigger smooth camera transition whenever cameraPreset prop changes
     useEffect(() => {
       if (prevPresetRef.current !== cameraPreset) {
         prevPresetRef.current = cameraPreset;
@@ -169,11 +225,9 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       rendererRef.current = renderer;
 
       const maxAniso = renderer.capabilities.getMaxAnisotropy();
-
       const scene = new THREE.Scene();
       sceneRef.current = scene;
 
-      // Environment reflection map for realistic metallic/glossy accents
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       scene.environment = envTex;
@@ -192,7 +246,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       controls.target.set(...CAMERA_PRESETS.front.target);
       controls.enableDamping = !isSoftwareGl;
       controls.dampingFactor = 0.08;
-      controls.minDistance = 1.4;
+      controls.minDistance = 1.3;
       controls.maxDistance = 12.0;
       controls.maxPolarAngle = Math.PI * 0.51;
       controls.minPolarAngle = 0.15;
@@ -203,7 +257,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       };
       controls.addEventListener('start', onControlsStart);
 
-      // Balanced 3-point warm/cool studio lighting rig (1 shadow caster)
       const hemi = new THREE.HemisphereLight('#c7dcf5', '#3b3228', 0.95);
       scene.add(hemi);
 
@@ -225,7 +278,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       rimLight.position.set(-4.2, 4.2, -5.0);
       scene.add(rimLight);
 
-      // Apply stage theme helper
       let activeTheme: StageTheme | null = null;
       const syncStageTheme = (theme: StageTheme) => {
         if (activeTheme === theme) return;
@@ -243,56 +295,35 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           scene.background = null;
           scene.fog = null;
           renderer.setClearColor(0x000000, 0);
-          hemi.intensity = 1.05;
-          keyLight.intensity = 1.85;
-          rimLight.intensity = 1.0;
         } else if (theme === 'green') {
           scene.background = new THREE.Color('#00b140');
           scene.fog = null;
           renderer.setClearColor(0x00b140, 1);
-          hemi.intensity = 1.05;
-          keyLight.intensity = 1.85;
-          rimLight.intensity = 0.9;
         } else if (theme === 'blue') {
           scene.background = new THREE.Color('#0047bb');
           scene.fog = null;
           renderer.setClearColor(0x0047bb, 1);
-          hemi.intensity = 1.05;
-          keyLight.intensity = 1.85;
-          rimLight.intensity = 0.9;
         } else if (theme === 'courtyard') {
           scene.background = new THREE.Color('#cfdce6');
           scene.fog = new THREE.Fog('#cfdce6', 11, 28);
           renderer.setClearColor(0xcfdce6, 1);
           hemi.color.set('#e0f2fe');
           hemi.groundColor.set('#9c927d');
-          hemi.intensity = 1.15;
           keyLight.color.set('#fff5e0');
-          keyLight.intensity = 2.0;
-          rimLight.intensity = 0.65;
         } else if (theme === 'rooftop') {
           scene.background = new THREE.Color('#13192b');
           scene.fog = new THREE.Fog('#13192b', 9, 25);
           renderer.setClearColor(0x13192b, 1);
           hemi.color.set('#7aa2f7');
           hemi.groundColor.set('#1e1b2e');
-          hemi.intensity = 0.85;
           keyLight.color.set('#fde68a');
-          keyLight.intensity = 1.55;
-          rimLight.color.set('#38bdf8');
-          rimLight.intensity = 1.35;
         } else {
-          // studio
           scene.background = new THREE.Color('#141720');
           scene.fog = new THREE.Fog('#141720', 10, 24);
           renderer.setClearColor(0x141720, 1);
           hemi.color.set('#c7dcf5');
           hemi.groundColor.set('#3b3228');
-          hemi.intensity = 0.95;
           keyLight.color.set('#fff2dd');
-          keyLight.intensity = 1.85;
-          rimLight.color.set('#93c5fd');
-          rimLight.intensity = 1.05;
         }
       };
 
@@ -301,7 +332,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         const stageChars = chars.filter((c) => c.onStage);
         const stageIds = new Set(stageChars.map((c) => c.id));
 
-        // Remove off-stage rigs
         for (const [id, rig] of rigs.entries()) {
           if (!stageIds.has(id)) {
             scene.remove(rig.root);
@@ -310,13 +340,10 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           }
         }
 
-        // Add or rebuild rigs whose appearance changed
         for (const c of stageChars) {
           const h = hashAppearance(c.appearance);
           const existing = rigs.get(c.id);
-          if (existing && existing.appearanceHash === h) {
-            continue;
-          }
+          if (existing && existing.appearanceHash === h) continue;
           const prevPos = existing ? existing.root.position.clone() : new THREE.Vector3(c.position.x, 0, c.position.z);
           const prevYaw = existing ? existing.root.rotation.y : c.facingYaw;
           if (existing) {
@@ -338,7 +365,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         renderer.compile(scene, camera);
       }
 
-      // Keyboard movement state (WASD / Arrow keys / Space)
       const pressedKeys = new Set<string>();
       const onKeyDown = (e: KeyboardEvent) => {
         const target = e.target as HTMLElement | null;
@@ -364,7 +390,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       window.addEventListener('keydown', onKeyDown);
       window.addEventListener('keyup', onKeyUp);
 
-      // Pointer raycasting for clicking characters or tossing physics props
       const onPointerDown = (e: PointerEvent) => {
         if (!controlsEnabledRef.current) return;
         const rect = renderer.domElement.getBoundingClientRect();
@@ -372,11 +397,9 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
         _raycaster.setFromCamera(_pointerNdc, camera);
 
-        // Check physics props first
         const stageEnv = stageEnvRef.current;
         if (stageEnv && stageEnv.props.length > 0) {
-          const propMeshes = stageEnv.props.map((p) => p.mesh);
-          const propHits = _raycaster.intersectObjects(propMeshes, false);
+          const propHits = _raycaster.intersectObjects(stageEnv.props.map((p) => p.mesh), false);
           if (propHits.length > 0) {
             const hitId = propHits[0].object.userData.physicsPropId as string;
             const prop = stageEnv.props.find((p) => p.id === hitId);
@@ -390,7 +413,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           }
         }
 
-        // Check characters
         for (const [id, rig] of rigsRef.current.entries()) {
           const hits = _raycaster.intersectObject(rig.root, true);
           if (hits.length > 0) {
@@ -401,7 +423,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       };
       renderer.domElement.addEventListener('pointerdown', onPointerDown);
 
-      // Resize observer
       const handleResize = () => {
         if (!mount) return;
         const w = mount.clientWidth || window.innerWidth;
@@ -414,11 +435,9 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       const resizeObserver = new ResizeObserver(handleResize);
       resizeObserver.observe(mount);
 
-      // WebGL context safety
       const onContextLost = (ev: Event) => ev.preventDefault();
       renderer.domElement.addEventListener('webglcontextlost', onContextLost);
 
-      // Animation loop
       let frameId = 0;
       let disposed = false;
       const clock = new THREE.Clock();
@@ -448,7 +467,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         syncStageTheme(themeRef.current);
         syncCharacters(charactersRef.current);
 
-        // Smooth camera preset transition
         if (camTransitioningRef.current) {
           const p = CAMERA_PRESETS[presetRef.current];
           _camGoalPos.set(...p.pos);
@@ -465,14 +483,13 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         }
         controls.update();
 
-        const track = trackingRef.current;
+        const micLevel = micLevelRef.current;
         const speechPulse = speechPulseRef.current;
         const speakerId = speakingIdRef.current;
         const chars = charactersRef.current;
         const rigs = rigsRef.current;
         const rigList = Array.from(rigs.values());
 
-        // Move active character with WASD / Arrow keys
         const activeRig = rigs.get(activeIdRef.current);
         if (activeRig) {
           let moveX = 0;
@@ -489,7 +506,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             moveZ /= len;
             activeRig.vel.x = THREE.MathUtils.damp(activeRig.vel.x, moveX * speed, 10, dt);
             activeRig.vel.z = THREE.MathUtils.damp(activeRig.vel.z, moveZ * speed, 10, dt);
-            // Smoothly rotate facing direction slightly toward motion
             const targetYaw = Math.atan2(moveX, moveZ);
             let deltaYaw = targetYaw - activeRig.root.rotation.y;
             while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
@@ -501,7 +517,6 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           }
         }
 
-        // Update character physics, collisions, held moods, tracking, and idle animations
         for (let i = 0; i < rigList.length; i++) {
           const rig = rigList[i];
           const char = chars.find((c) => c.id === rig.id);
@@ -510,26 +525,20 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           const isActive = rig.id === activeIdRef.current;
           const isSpeaker = rig.id === speakerId;
 
-          // Selection ring visibility (hidden during clean OBS/chroma/transparent outputs when HUD hidden)
-          rig.selectionRing.visible = isActive && controlsEnabledRef.current && themeRef.current !== 'transparent' && themeRef.current !== 'green' && themeRef.current !== 'blue';
+          rig.selectionRing.visible =
+            isActive &&
+            controlsEnabledRef.current &&
+            themeRef.current !== 'transparent' &&
+            themeRef.current !== 'green' &&
+            themeRef.current !== 'blue';
 
-          // Horizontal velocity integration + soft drag for non-active bumped characters
           if (!isActive) {
             rig.vel.x = THREE.MathUtils.damp(rig.vel.x, 0, 6.5, dt);
             rig.vel.z = THREE.MathUtils.damp(rig.vel.z, 0, 6.5, dt);
           }
-          rig.root.position.x = THREE.MathUtils.clamp(
-            rig.root.position.x + rig.vel.x * dt,
-            -STAGE_BOUNDS.x,
-            STAGE_BOUNDS.x
-          );
-          rig.root.position.z = THREE.MathUtils.clamp(
-            rig.root.position.z + rig.vel.z * dt,
-            STAGE_BOUNDS.zMin,
-            STAGE_BOUNDS.zMax
-          );
+          rig.root.position.x = THREE.MathUtils.clamp(rig.root.position.x + rig.vel.x * dt, -STAGE_BOUNDS.x, STAGE_BOUNDS.x);
+          rig.root.position.z = THREE.MathUtils.clamp(rig.root.position.z + rig.vel.z * dt, STAGE_BOUNDS.zMin, STAGE_BOUNDS.zMax);
 
-          // Vertical jump physics
           rig.velY += GRAVITY * dt;
           rig.posY += rig.velY * dt;
           if (rig.posY <= 0) {
@@ -538,12 +547,10 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           }
 
           const moveSpeed = Math.hypot(rig.vel.x, rig.vel.z);
-
-          // Update contact shadow scale based on height
           const shadowScale = Math.max(0.55, 1.0 - rig.posY * 0.28);
           rig.shadowPlane.scale.set(shadowScale, shadowScale, 1);
 
-          // Soft elastic character-to-character bump collision
+          // Character-to-character soft collision
           for (let j = i + 1; j < rigList.length; j++) {
             const other = rigList[j];
             const dx = other.root.position.x - rig.root.position.x;
@@ -566,7 +573,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             }
           }
 
-          // Smoothly damp HELD mood sliders (never auto-decay back to 0!)
+          // Held mood sliders (persist continuously!)
           rig.currentHappiness = THREE.MathUtils.damp(rig.currentHappiness, char.mood.happiness / 100, 6.5, dt);
           rig.currentAnger = THREE.MathUtils.damp(rig.currentAnger, char.mood.anger / 100, 6.5, dt);
           rig.currentSadness = THREE.MathUtils.damp(rig.currentSadness, char.mood.sadness / 100, 6.5, dt);
@@ -577,15 +584,13 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           const sad = rig.currentSadness;
           const surprised = rig.currentSurprise;
 
-          // Natural idle breathing & sway (faster when happy, heavier when sad)
           const phase = t + i * 1.9;
           const breathRate = 1.65 + happy * 0.45 - sad * 0.35;
           const breath = Math.sin(phase * breathRate);
-          rig.bodyPivot.position.y = rig.posY + breath * 0.012;
+          rig.bodyPivot.position.y = rig.posY + breath * 0.014;
           rig.torsoGroup.rotation.z = Math.sin(phase * 0.72) * (0.018 + happy * 0.025) + sad * -0.04;
-          rig.torsoGroup.rotation.x = sad * 0.08 - happy * 0.02 + Math.min(0.18, moveSpeed * 0.05);
+          let torsoPitch = sad * 0.08 - happy * 0.02 + Math.min(0.18, moveSpeed * 0.05);
 
-          // Walking leg swing
           if (moveSpeed > 0.12 && rig.posY <= 0.04) {
             const stride = Math.sin(t * 11.5 + i);
             rig.leftLegPivot.rotation.x = stride * 0.48;
@@ -596,16 +601,12 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             rig.rightLegPivot.rotation.x = THREE.MathUtils.damp(rig.rightLegPivot.rotation.x, 0, 10, dt);
           }
 
-          // Head orientation: webcam tracking for active char, else look toward speaker / gentle idle
+          // Head orientation (responsive live cam head tracking!)
           let targetHeadYaw = Math.sin(phase * 0.55) * 0.06;
           let targetHeadPitch = Math.sin(phase * 0.85) * 0.03 + sad * 0.16 - happy * 0.04;
           let targetHeadRoll = Math.sin(phase * 0.6) * 0.025 + happy * 0.05;
 
-          if (isActive && track.active) {
-            targetHeadYaw = track.headYaw * 0.62;
-            targetHeadPitch = track.headPitch * 0.42;
-            targetHeadRoll = track.headRoll * 0.35;
-          } else if (speakerId && !isSpeaker) {
+          if (speakerId && !isSpeaker) {
             const speakerRig = rigs.get(speakerId);
             if (speakerRig) {
               const dx = speakerRig.root.position.x - rig.root.position.x;
@@ -615,9 +616,9 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             }
           }
 
-          // Action overlays (Wave, Jump, Spin, Nod, Cheer)
-          let leftArmZ = -0.14 - happy * 0.06;
-          let rightArmZ = 0.14 + happy * 0.06;
+          // Arms & Hand Gestures (keyboard/CTA hotkeys + natural idle breath)
+          let leftArmZ = -0.14 - happy * 0.06 + Math.sin(phase * 1.4) * 0.025;
+          let rightArmZ = 0.14 + happy * 0.06 - Math.sin(phase * 1.4) * 0.025;
           let leftArmX = 0;
           let rightArmX = 0;
           let leftForeX = -0.12;
@@ -626,19 +627,37 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           if (rig.actionTimer > 0) {
             rig.actionTimer -= dt;
             if (rig.actionName === 'wave') {
-              rightArmZ = 2.45;
+              rightArmZ = 2.48;
               rightArmX = -0.2;
-              rightForeX = Math.sin(t * 14) * 0.42;
+              rightForeX = Math.sin(t * 14) * 0.45;
+            } else if (rig.actionName === 'waveLeft') {
+              leftArmZ = -2.48;
+              leftArmX = -0.2;
+              leftForeX = Math.sin(t * 14) * 0.45;
+            } else if (rig.actionName === 'raiseRight') {
+              rightArmZ = 2.55;
+            } else if (rig.actionName === 'raiseLeft') {
+              leftArmZ = -2.55;
+            } else if (rig.actionName === 'peace') {
+              rightArmZ = 1.95;
+              rightArmX = -0.45;
+              rightForeX = -0.65;
+              targetHeadRoll += 0.18;
+            } else if (rig.actionName === 'bow') {
+              torsoPitch = 0.56;
+              targetHeadPitch = 0.35;
+              leftArmZ = -0.05;
+              rightArmZ = 0.05;
             } else if (rig.actionName === 'cheer') {
-              leftArmZ = -2.45;
-              rightArmZ = 2.45;
-              rig.bodyPivot.position.y += Math.abs(Math.sin(t * 10)) * 0.12;
+              leftArmZ = -2.48;
+              rightArmZ = 2.48;
+              rig.bodyPivot.position.y += Math.abs(Math.sin(t * 10)) * 0.13;
             } else if (rig.actionName === 'spin') {
               rig.root.rotation.y += dt * 7.2;
               leftArmZ = -1.1;
               rightArmZ = 1.1;
             } else if (rig.actionName === 'nod') {
-              targetHeadPitch += Math.sin(t * 12) * 0.24;
+              targetHeadPitch += Math.sin(t * 12) * 0.28;
             } else if (rig.actionName === 'jump') {
               leftArmZ = -1.6;
               rightArmZ = 1.6;
@@ -652,134 +671,187 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             rightArmX = swing * 0.4;
           }
 
-          rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, leftArmZ, 10, dt);
-          rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(rig.rightArmPivot.rotation.z, rightArmZ, 10, dt);
-          rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, leftArmX, 10, dt);
-          rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, rightArmX, 10, dt);
-          rig.leftForearmPivot.rotation.x = THREE.MathUtils.damp(rig.leftForearmPivot.rotation.x, leftForeX, 10, dt);
-          rig.rightForearmPivot.rotation.x = THREE.MathUtils.damp(rig.rightForearmPivot.rotation.x, rightForeX, 10, dt);
+          rig.torsoGroup.rotation.x = THREE.MathUtils.damp(rig.torsoGroup.rotation.x, torsoPitch, 9, dt);
+          rig.leftArmPivot.rotation.z = THREE.MathUtils.damp(rig.leftArmPivot.rotation.z, leftArmZ, 12, dt);
+          rig.rightArmPivot.rotation.z = THREE.MathUtils.damp(rig.rightArmPivot.rotation.z, rightArmZ, 12, dt);
+          rig.leftArmPivot.rotation.x = THREE.MathUtils.damp(rig.leftArmPivot.rotation.x, leftArmX, 12, dt);
+          rig.rightArmPivot.rotation.x = THREE.MathUtils.damp(rig.rightArmPivot.rotation.x, rightArmX, 12, dt);
+          rig.leftForearmPivot.rotation.x = THREE.MathUtils.damp(rig.leftForearmPivot.rotation.x, leftForeX, 12, dt);
+          rig.rightForearmPivot.rotation.x = THREE.MathUtils.damp(rig.rightForearmPivot.rotation.x, rightForeX, 12, dt);
 
-          rig.currentHeadYaw = THREE.MathUtils.damp(rig.currentHeadYaw, targetHeadYaw, 10, dt);
-          rig.currentHeadPitch = THREE.MathUtils.damp(rig.currentHeadPitch, targetHeadPitch, 10, dt);
-          rig.currentHeadRoll = THREE.MathUtils.damp(rig.currentHeadRoll, targetHeadRoll, 10, dt);
+          rig.currentHeadYaw = THREE.MathUtils.damp(rig.currentHeadYaw, targetHeadYaw, 13, dt);
+          rig.currentHeadPitch = THREE.MathUtils.damp(rig.currentHeadPitch, targetHeadPitch, 13, dt);
+          rig.currentHeadRoll = THREE.MathUtils.damp(rig.currentHeadRoll, targetHeadRoll, 13, dt);
 
           rig.headGroup.rotation.y = rig.currentHeadYaw;
           rig.headGroup.rotation.x = rig.currentHeadPitch;
           rig.headGroup.rotation.z = rig.currentHeadRoll;
 
-          // Natural random eye blinking (overridden by webcam blink for active character)
+          // ---- UNMISTAKABLE AUTONOMOUS BLINKING (Squash Eye Socket + Sweeping Lash Bar) ----
           let blinkTarget = 0;
-          if (isActive && track.active) {
-            blinkTarget = (track.leftBlink + track.rightBlink) * 0.5;
-          } else {
-            rig.blinkTimer -= dt;
-            if (!rig.isBlinking && rig.blinkTimer <= 0) {
-              rig.isBlinking = true;
-              rig.blinkDuration = 0.16;
-              if (!rig.doubleBlinkQueued && Math.random() < 0.22) {
-                rig.doubleBlinkQueued = true;
-              }
+          rig.blinkTimer -= dt;
+          if (!rig.isBlinking && rig.blinkTimer <= 0) {
+            rig.isBlinking = true;
+            rig.blinkDuration = 0.17;
+            if (!rig.doubleBlinkQueued && Math.random() < 0.24) {
+              rig.doubleBlinkQueued = true;
             }
-            if (rig.isBlinking) {
-              rig.blinkDuration -= dt;
-              const p = Math.max(0, rig.blinkDuration / 0.16);
-              blinkTarget = Math.sin(p * Math.PI);
-              if (rig.blinkDuration <= 0) {
-                rig.isBlinking = false;
-                if (rig.doubleBlinkQueued) {
-                  rig.doubleBlinkQueued = false;
-                  rig.blinkTimer = 0.11;
-                } else {
-                  rig.blinkTimer = 2.6 + Math.random() * 3.4;
-                }
+          }
+          if (rig.isBlinking) {
+            rig.blinkDuration -= dt;
+            const prog = Math.max(0, rig.blinkDuration / 0.17);
+            const autoBlink = Math.sin(prog * Math.PI);
+            blinkTarget = Math.max(blinkTarget, autoBlink);
+            if (rig.blinkDuration <= 0) {
+              rig.isBlinking = false;
+              if (rig.doubleBlinkQueued) {
+                rig.doubleBlinkQueued = false;
+                rig.blinkTimer = 0.11;
+              } else {
+                rig.blinkTimer = 2.4 + Math.random() * 3.0;
               }
             }
           }
-          // Slightly narrowed eyes when angry or laughing happily
-          const moodSquint = Math.max(0, angry * 0.22 + happy * 0.14 - surprised * 0.2);
-          rig.currentBlink = THREE.MathUtils.damp(rig.currentBlink, Math.min(1, blinkTarget + moodSquint), 22, dt);
 
-          // Rotate upper eyelid hemisphere from open (-PI*0.45) to closed (0.1)
-          const lidAngle = THREE.MathUtils.lerp(-Math.PI * 0.48, 0.08, rig.currentBlink);
-          rig.leftEyelid.rotation.x = lidAngle;
-          rig.rightEyelid.rotation.x = lidAngle;
+          const moodSquint = Math.max(0, angry * 0.22 + happy * 0.12 - surprised * 0.2);
+          rig.currentBlink = THREE.MathUtils.damp(rig.currentBlink, Math.min(1, blinkTarget + moodSquint), 28, dt);
+
+          const openScaleY = Math.max(0.06, (1 - rig.currentBlink) * (1 + surprised * 0.16));
+          rig.leftEyeSocket.scale.y = openScaleY;
+          rig.rightEyeSocket.scale.y = openScaleY;
+
+          // Sweeping upper lash line visibly moves down across the eye on blink!
+          const lashDrop = rig.currentBlink * 0.065;
+          rig.leftClosedLash.position.y = rig.baseEyeY + 0.045 - lashDrop;
+          rig.rightClosedLash.position.y = rig.baseEyeY + 0.045 - lashDrop;
+          rig.leftClosedLash.scale.y = 1.0 + rig.currentBlink * 1.1;
+          rig.rightClosedLash.scale.y = 1.0 + rig.currentBlink * 1.1;
 
           // Subtle micro-saccade eye gaze drift
           rig.saccadeTimer -= dt;
           if (rig.saccadeTimer <= 0) {
             rig.saccadeTimer = 1.1 + Math.random() * 2.5;
-            rig.saccadeTargetX = (Math.random() - 0.5) * 0.07;
+            rig.saccadeTargetX = (Math.random() - 0.5) * 0.08;
             rig.saccadeTargetY = (Math.random() - 0.5) * 0.04;
           }
-          rig.leftEyeBall.rotation.y = THREE.MathUtils.damp(rig.leftEyeBall.rotation.y, -Math.PI / 2 - 0.22 + rig.saccadeTargetX, 10, dt);
-          rig.rightEyeBall.rotation.y = THREE.MathUtils.damp(rig.rightEyeBall.rotation.y, -Math.PI / 2 + 0.22 + rig.saccadeTargetX, 10, dt);
+          rig.leftEyeBall.rotation.y = THREE.MathUtils.damp(rig.leftEyeBall.rotation.y, -Math.PI / 2 - 0.2 + rig.saccadeTargetX, 10, dt);
+          rig.rightEyeBall.rotation.y = THREE.MathUtils.damp(rig.rightEyeBall.rotation.y, -Math.PI / 2 + 0.2 + rig.saccadeTargetX, 10, dt);
 
-          // Eyebrows: respond to HELD moods + webcam browRaise
-          const webcamBrow = isActive && track.active ? track.browRaise : 0;
+          // Eyebrows: respond visibly to held moods
           const browLift = THREE.MathUtils.clamp(
-            happy * 0.02 + surprised * 0.055 - angry * 0.028 + sad * 0.01 + webcamBrow * 0.048,
-            -0.045,
-            0.065
+            happy * 0.022 + surprised * 0.06 - angry * 0.032 + sad * 0.01,
+            -0.055,
+            0.095
           );
-          const browTilt = angry * -0.42 + sad * 0.36 - surprised * 0.08;
-          rig.currentBrowRaise = THREE.MathUtils.damp(rig.currentBrowRaise, browLift, 14, dt);
+          const browTilt = angry * -0.42 + sad * 0.36 - surprised * 0.1;
+          rig.currentBrowRaise = THREE.MathUtils.damp(rig.currentBrowRaise, browLift, 18, dt);
           rig.leftBrow.position.y = rig.baseBrowY + rig.currentBrowRaise;
           rig.rightBrow.position.y = rig.baseBrowY + rig.currentBrowRaise;
-          rig.leftBrow.rotation.z = THREE.MathUtils.damp(rig.leftBrow.rotation.z, browTilt, 14, dt);
-          rig.rightBrow.rotation.z = THREE.MathUtils.damp(rig.rightBrow.rotation.z, -browTilt, 14, dt);
+          rig.leftBrow.rotation.z = THREE.MathUtils.damp(rig.leftBrow.rotation.z, browTilt, 16, dt);
+          rig.rightBrow.rotation.z = THREE.MathUtils.damp(rig.rightBrow.rotation.z, -browTilt, 16, dt);
 
-          // Mouth opening (webcam mouth + live mic lip-sync + speech synthesis pulse)
+          // Mouth opening (live mic lip-sync + speech synthesis pulse)
           let mouthTarget = surprised * 0.72 + happy * 0.16;
-          if (isActive && track.active) {
-            mouthTarget = Math.max(mouthTarget, track.mouthOpen);
-          }
-          if (isActive && track.micLevel > 0.06) {
-            mouthTarget = Math.max(mouthTarget, Math.min(1, track.micLevel * 1.45));
+          if (isActive && micLevel > 0.05) {
+            mouthTarget = Math.max(mouthTarget, Math.min(1, micLevel * 1.5));
           }
           if (isSpeaker && speechPulse > 0.02) {
             mouthTarget = Math.max(mouthTarget, speechPulse);
           }
-          rig.currentMouthOpen = THREE.MathUtils.damp(rig.currentMouthOpen, THREE.MathUtils.clamp(mouthTarget, 0, 1), 24, dt);
-          rig.mouthOpenMesh.scale.y = Math.max(0.05, rig.currentMouthOpen * 1.15);
+          rig.currentMouthOpen = THREE.MathUtils.damp(rig.currentMouthOpen, THREE.MathUtils.clamp(mouthTarget, 0, 1), 26, dt);
+          rig.mouthOpenMesh.scale.y = Math.max(0.05, rig.currentMouthOpen * 1.2);
           rig.mouthOpenMesh.scale.x = surprised > 0.4 ? 0.72 : 1.0 + happy * 0.32;
 
-          // Smile vs frown lip angles
           const smileAngle = happy * 0.45 - sad * 0.42 - angry * 0.25;
           rig.mouthSmileLeft.rotation.z = -smileAngle;
           rig.mouthSmileRight.rotation.z = smileAngle;
           rig.mouthSmileLeft.position.y = -rig.currentMouthOpen * 0.02 + smileAngle * 0.015;
           rig.mouthSmileRight.position.y = -rig.currentMouthOpen * 0.02 + smileAngle * 0.015;
 
-          // Hair & accessories secondary spring physics
+          // Secondary live motion on EVERY store item (hair, side locks, capes, wings, halos, orbs, ears, tail)
           const springForce = -rig.hairSpringAngle * 42 - rig.hairSpringVel * 6.5;
-          const accelImpulse = (rig.currentHeadYaw * 0.4 + moveSpeed * 0.18 + rig.velY * 0.08);
+          const accelImpulse = rig.currentHeadYaw * 0.45 + moveSpeed * 0.22 + rig.velY * 0.09;
           rig.hairSpringVel += (springForce + accelImpulse * 12) * dt;
-          rig.hairSpringAngle = THREE.MathUtils.clamp(rig.hairSpringAngle + rig.hairSpringVel * dt, -0.45, 0.45);
+          rig.hairSpringAngle = THREE.MathUtils.clamp(rig.hairSpringAngle + rig.hairSpringVel * dt, -0.48, 0.48);
           for (let h = 0; h < rig.hairSwayPivots.length; h++) {
-            rig.hairSwayPivots[h].rotation.z = rig.hairSpringAngle * (h === 0 ? 1 : -1) * 0.55 + Math.sin(phase * 1.8) * 0.035;
-            rig.hairSwayPivots[h].rotation.x = Math.min(0.28, moveSpeed * 0.08);
+            const sign = h % 2 === 0 ? 1 : -1;
+            rig.hairSwayPivots[h].rotation.z = rig.hairSpringAngle * sign * 0.52 + Math.sin(phase * 2.1 + h * 0.9) * 0.05;
+            rig.hairSwayPivots[h].rotation.x = Math.min(0.32, moveSpeed * 0.09) + Math.sin(phase * 1.5 + h) * 0.025;
           }
 
+          if (rig.tailPivot) {
+            rig.tailPivot.rotation.y = Math.sin(phase * (2.6 + happy * 3.0)) * (0.30 + happy * 0.28);
+            rig.tailPivot.rotation.x = Math.sin(phase * 1.8) * 0.08;
+          }
           if (rig.wingLeftPivot && rig.wingRightPivot) {
-            const flap = Math.sin(phase * (2.6 + happy * 2.0)) * 0.16;
+            const flap = Math.sin(phase * (2.8 + happy * 2.4)) * (0.18 + (rig.posY > 0.05 ? 0.28 : 0));
             rig.wingLeftPivot.rotation.y = 0.2 + flap;
             rig.wingRightPivot.rotation.y = -0.2 - flap;
           }
           if (rig.capePivot) {
-            rig.capePivot.rotation.x = 0.08 + moveSpeed * 0.12 + Math.sin(phase * 2.0) * 0.04;
+            rig.capePivot.rotation.x = 0.08 + moveSpeed * 0.16 + Math.sin(phase * 2.3) * 0.07;
+            rig.capePivot.rotation.z = rig.hairSpringAngle * 0.28 + Math.sin(phase * 1.6) * 0.04;
           }
           if (rig.floatingOrb) {
-            rig.floatingOrb.position.y = rig.baseOrbY + Math.sin(phase * 2.4) * 0.075;
-            rig.floatingOrb.rotation.y = t * 1.2;
+            rig.floatingOrb.position.y = rig.baseOrbY + Math.sin(phase * 2.4) * 0.085;
+            rig.floatingOrb.rotation.y = t * 1.35;
           }
-          if (rig.catEarLeft && rig.catEarRight) {
-            const wiggle = happy * Math.sin(phase * 5.0) * 0.09 + rig.hairSpringAngle * 0.18;
-            rig.catEarLeft.rotation.z = wiggle;
-            rig.catEarRight.rotation.z = -wiggle;
+          if (rig.runeHaloOuter) {
+            rig.runeHaloOuter.rotation.z = t * 0.55;
+            rig.runeHaloOuter.position.y = (rig.runeHaloOuter.userData.baseY ?? rig.runeHaloOuter.position.y) + Math.sin(phase * 1.9) * 0.022;
+            if (rig.runeHaloOuter.userData.baseY === undefined) rig.runeHaloOuter.userData.baseY = rig.runeHaloOuter.position.y;
+          }
+          if (rig.runeHaloInner) {
+            rig.runeHaloInner.rotation.z = -t * 0.9;
+          }
+          if (rig.orbitOrbsGroup) {
+            rig.orbitOrbsGroup.rotation.y = t * 0.95;
+            rig.orbitOrbsGroup.rotation.x = Math.sin(t * 0.6) * 0.14;
+            for (let oi = 0; oi < rig.orbitOrbsGroup.children.length; oi++) {
+              const child = rig.orbitOrbsGroup.children[oi];
+              child.position.y = Math.sin(t * 2.6 + oi * 2.1) * 0.22 + 0.12;
+              child.rotation.y = t * 2.2 + oi;
+            }
+          }
+          if (rig.handOrbGroup) {
+            rig.handOrbGroup.rotation.y = t * 2.8;
+            rig.handOrbGroup.rotation.x = Math.sin(t * 2.1) * 0.35;
+            rig.handOrbGroup.position.y = 0.08 + Math.sin(t * 3.4) * 0.026;
+          }
+          if (rig.floorAuraMesh) {
+            rig.floorAuraMesh.rotation.z = -t * 0.25;
+            const pulse = 0.96 + Math.sin(phase * 2.2) * 0.04;
+            rig.floorAuraMesh.scale.set(pulse, pulse, 1);
+          }
+          if (rig.animalEarLeft && rig.animalEarRight) {
+            const twitch = Math.sin(phase * 4.4) * 0.06 + happy * Math.sin(phase * 6.0) * 0.1 + rig.hairSpringAngle * 0.18;
+            rig.animalEarLeft.rotation.z = twitch;
+            rig.animalEarRight.rotation.z = -twitch;
           }
         }
 
-        // Update interactive physics props on the stage
+        // Update floating 3D engagement emotes (Like, Subscribe, Follow, Cheer, Heart!)
+        const activeEmotes = emotesRef.current;
+        for (let ei = activeEmotes.length - 1; ei >= 0; ei--) {
+          const em = activeEmotes[ei];
+          em.age += dt;
+          if (em.age < 0) continue; // waiting for staggered launch
+          if (em.age >= em.life) {
+            scene.remove(em.sprite);
+            em.sprite.material.dispose();
+            activeEmotes.splice(ei, 1);
+            continue;
+          }
+          const prog = em.age / em.life;
+          em.sprite.position.y += em.speedY * dt;
+          em.sprite.position.x = em.baseX + Math.sin(em.age * em.swayFreq + em.phase) * em.swayAmp;
+          em.sprite.position.z = em.baseZ + Math.cos(em.age * em.swayFreq * 0.7 + em.phase) * em.swayAmp * 0.5;
+          const popScale = prog < 0.15 ? (prog / 0.15) * 0.52 : prog > 0.7 ? 0.52 * (1 - (prog - 0.7) / 0.3) : 0.52;
+          em.sprite.scale.set(popScale, popScale, 1);
+          em.sprite.material.opacity = prog > 0.65 ? Math.max(0, 1 - (prog - 0.65) / 0.35) : 1;
+        }
+
+        // Update stage physics props
         const stageEnv = stageEnvRef.current;
         if (stageEnv) {
           for (const prop of stageEnv.props) {
@@ -789,20 +861,13 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             prop.mesh.rotation.y += prop.rotVel.y * dt;
             prop.mesh.rotation.z += prop.rotVel.z * dt;
 
-            // Floor bounce & friction
             if (prop.mesh.position.y <= prop.radius) {
               prop.mesh.position.y = prop.radius;
-              if (Math.abs(prop.vel.y) > 0.35) {
-                prop.vel.y = -prop.vel.y * prop.restitution;
-              } else {
-                prop.vel.y = 0;
-              }
+              prop.vel.y = Math.abs(prop.vel.y) > 0.35 ? -prop.vel.y * prop.restitution : 0;
               prop.vel.x *= Math.pow(0.28, dt);
               prop.vel.z *= Math.pow(0.28, dt);
               prop.rotVel.multiplyScalar(Math.pow(0.22, dt));
             }
-
-            // Stage bounds bounce
             if (Math.abs(prop.mesh.position.x) > STAGE_BOUNDS.x) {
               prop.mesh.position.x = Math.sign(prop.mesh.position.x) * STAGE_BOUNDS.x;
               prop.vel.x = -prop.vel.x * 0.65;
@@ -811,22 +876,14 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
               prop.mesh.position.z = THREE.MathUtils.clamp(prop.mesh.position.z, STAGE_BOUNDS.zMin, STAGE_BOUNDS.zMax);
               prop.vel.z = -prop.vel.z * 0.65;
             }
-
-            // Character bumping physics props
             for (const rig of rigList) {
-              _tempVec.set(
-                prop.mesh.position.x - rig.root.position.x,
-                0,
-                prop.mesh.position.z - rig.root.position.z
-              );
+              _tempVec.set(prop.mesh.position.x - rig.root.position.x, 0, prop.mesh.position.z - rig.root.position.z);
               const d = _tempVec.length();
               const hitR = prop.radius + 0.36;
               if (d > 0.001 && d < hitR && rig.posY < 0.85) {
                 _tempVec.normalize();
-                const push = hitR - d;
-                prop.mesh.position.addScaledVector(_tempVec, push);
-                const charSpeed = Math.hypot(rig.vel.x, rig.vel.z);
-                const impulse = Math.max(1.8, charSpeed * 1.45);
+                prop.mesh.position.addScaledVector(_tempVec, hitR - d);
+                const impulse = Math.max(1.8, Math.hypot(rig.vel.x, rig.vel.z) * 1.45);
                 prop.vel.x += _tempVec.x * impulse;
                 prop.vel.z += _tempVec.z * impulse;
                 prop.vel.y = Math.max(prop.vel.y, 2.2);
@@ -860,6 +917,15 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           disposeAvatarRig(rig);
         }
         rigsRef.current.clear();
+        for (const em of emotesRef.current) {
+          scene.remove(em.sprite);
+          em.sprite.material.dispose();
+        }
+        emotesRef.current.length = 0;
+        for (const tex of emoteTexturesRef.current.values()) {
+          tex.dispose();
+        }
+        emoteTexturesRef.current.clear();
         if (stageEnvRef.current) {
           stageEnvRef.current.dispose();
           stageEnvRef.current = null;

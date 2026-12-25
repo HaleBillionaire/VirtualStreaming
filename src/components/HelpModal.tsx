@@ -74,37 +74,40 @@ export function HelpModal({ open, onClose, hotkeys, obsUrl }: HelpModalProps) {
           {tab === 'guide' && (
             <>
               <section className="space-y-2">
-                <h3 className="text-base font-semibold text-white">01. Create & Stage Multiple Characters</h3>
+                <h3 className="text-base font-semibold text-white">01. Pre-Pick Live-Motion Store (Left)</h3>
                 <p className="text-slate-300">
-                  Open the <strong className="text-white">Characters</strong> tab to generate avatars from a text prompt
-                  or add a quick local build offline. Toggle multiple characters <strong className="text-white">On Stage</strong> to
-                  have them interact side by side—non-speaking avatars turn automatically toward whoever is talking.
+                  Open <strong className="text-white">Studio & Store</strong> from the top bar to browse curated kits
+                  including the <strong className="text-white">Emerald Cat Mage</strong>, or mix and match individual outfits,
+                  starry constellation capes, 3 orbiting elemental orbs, rotating rune halos, flowing hair, and hand spell orbs.
+                  Every equipped item moves live with physics and secondary animation right on stage.
                 </p>
               </section>
               <section className="space-y-2">
-                <h3 className="text-base font-semibold text-white">02. Playable 3D Physics Stage</h3>
+                <h3 className="text-base font-semibold text-white">02. Create with Prompt, Image/Video & Voice Studio</h3>
                 <p className="text-slate-300">
-                  Click any avatar on stage to select it, then use <strong className="text-white">W A S D</strong> or arrow keys
-                  to walk and <strong className="text-white">Space</strong> to jump. Characters bump gently off each other
-                  and can kick the stage props—you can also click any ball or block to toss it into the air. Drag the background
-                  to orbit the camera and scroll to zoom.
+                  Use <strong className="text-white">Create</strong> to design human, animal, or fruit avatars with text prompts
+                  and optional image/video references. In <strong className="text-white">Voice</strong>, pick a native language and
+                  regional accent (US/UK/Indian English, Delhi or Maharashtra Hindi, Odia, Korean, Japanese, and more) plus a one-tap
+                  gamer emotion preset—characters read aloud with your held mood emotion instead of singing.
                 </p>
               </section>
               <section className="space-y-2">
-                <h3 className="text-base font-semibold text-white">03. Real-Time Webcam Tracking & Held Moods</h3>
+                <h3 className="text-base font-semibold text-white">03. Engagement Hotkeys & Supporter Emote Flow</h3>
                 <p className="text-slate-300">
-                  Turn on <strong className="text-white">Webcam</strong> and click <strong className="text-white">Calibrate Neutral</strong> while
-                  looking straight at the camera. Head motion, eyebrow raises, blinks, and mouth opening map onto the active
-                  avatar locally at ~30 fps. Happiness, Anger, and Sadness sliders <strong className="text-white">hold continuously</strong> until
-                  you adjust them or press a mood hotkey.
+                  Open <strong className="text-white">Live Stream → Engage</strong> or press{' '}
+                  <strong className="text-white">L</strong> (Like), <strong className="text-white">U</strong> (Subscribe),{' '}
+                  <strong className="text-white">O</strong> (Follow), or <strong className="text-white">K</strong> (Cheer) to
+                  trigger gestures, read call-to-actions aloud, and flow glowing 3D crystal emotes around the character.
+                  Enter a supporter’s name to shout them out while emotes rise behind them—also included in OBS, recordings, and snapshots!
                 </p>
               </section>
               <section className="space-y-2">
-                <h3 className="text-base font-semibold text-white">04. Voices & Live Chat Read-Aloud</h3>
+                <h3 className="text-base font-semibold text-white">04. Playable 3D Physics, Moods & Mic Lip-Sync</h3>
                 <p className="text-slate-300">
-                  Each character stores its own system voice, pitch, speed, and volume. Use the <strong className="text-white">Voice</strong> tab
-                  to read full paragraphs aloud, or open <strong className="text-white">Chat</strong> to connect anonymously to any public Twitch
-                  channel, poll YouTube Live chat, or queue messages manually.
+                  Click any avatar on stage and use <strong className="text-white">WASD</strong> / arrow keys to walk and{' '}
+                  <strong className="text-white">Space</strong> to jump. Held mood sliders stay locked until changed or triggered with
+                  keys <strong className="text-white">1–6</strong>, and toggle <strong className="text-white">Mic Lip-Sync (V)</strong> to
+                  drive real-time mouth movement with your microphone.
                 </p>
               </section>
             </>
@@ -142,7 +145,7 @@ export function HelpModal({ open, onClose, hotkeys, obsUrl }: HelpModalProps) {
               <section className="space-y-2">
                 <h3 className="text-base font-semibold text-white">YouTube Live & Stream Broadcasts</h3>
                 <p className="text-slate-300">
-                  Stream from OBS directly to YouTube Live or Twitch. Toggle the <strong className="text-white">Broadcast Panel</strong> button
+                  Stream from OBS directly to YouTube Live or Twitch. Toggle the <strong className="text-white">Live Stream</strong> button
                   in the top bar for a compact transparent control overlay to switch moods, mute the mic, trigger reactions, and record clips live.
                 </p>
               </section>
@@ -192,9 +195,9 @@ export function HelpModal({ open, onClose, hotkeys, obsUrl }: HelpModalProps) {
                 <h3 className="text-sm font-semibold text-white">Optional Environment Variables (.env)</h3>
                 <p className="text-xs text-slate-300">
                   Copy <span className="font-mono text-white">.env.example</span> to <span className="font-mono text-white">.env</span> if you want
-                  AI prompt-to-character generation (<span className="font-mono text-white">GEMINI_API_KEY</span>) or live YouTube chat polling
-                  (<span className="font-mono text-white">YOUTUBE_API_KEY</span>). Twitch chat, webcam tracking, voices, physics, and local
-                  character creation work immediately without any keys.
+                  AI prompt-to-character creation and native gamer voices with regional accents (<span className="font-mono text-white">GEMINI_API_KEY</span>)
+                  or live YouTube chat polling (<span className="font-mono text-white">YOUTUBE_API_KEY</span>). Twitch chat, browser fallback voices,
+                  physics, and local character creation work immediately without any keys.
                 </p>
               </section>
             </>

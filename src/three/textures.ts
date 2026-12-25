@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { EyeStyle } from '../types/vtuber';
+import type { EmoteType, EyeStyle } from '../types/vtuber';
 
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -227,5 +227,271 @@ export function createRugTexture(maxAniso: number): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = maxAniso;
+  return tex;
+}
+
+/**
+ * Glowing concentric arcane magic circle texture for overhead runeHalo and floor aura.
+ */
+export function createRuneCircleTexture(colorHex: string): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  const base = new THREE.Color(colorHex);
+  const bright = base.clone().lerp(new THREE.Color('#ffffff'), 0.45);
+  const gold = new THREE.Color('#fbbf24');
+
+  // Soft radiant halo wash
+  const glow = ctx.createRadialGradient(c, c, 40, c, c, c - 8);
+  glow.addColorStop(0, `rgba(${Math.round(base.r * 255)},${Math.round(base.g * 255)},${Math.round(base.b * 255)},0.25)`);
+  glow.addColorStop(0.68, `rgba(${Math.round(base.r * 255)},${Math.round(base.g * 255)},${Math.round(base.b * 255)},0.06)`);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+
+  // Outer double circle
+  ctx.strokeStyle = `#${bright.getHexString()}`;
+  ctx.lineWidth = 6;
+  ctx.shadowColor = `#${base.getHexString()}`;
+  ctx.shadowBlur = 14;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 26, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = `#${gold.getHexString()}`;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 48, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Inner circle
+  ctx.strokeStyle = `#${bright.getHexString()}`;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(c, c, c - 108, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp arcane glyph ticks between outer and inner ring
+  ctx.strokeStyle = `#${gold.getHexString()}`;
+  ctx.lineWidth = 3;
+  const glyphCount = 24;
+  for (let i = 0; i < glyphCount; i++) {
+    const a = (i / glyphCount) * Math.PI * 2;
+    const r0 = c - 98;
+    const r1 = c - 58;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0);
+    ctx.lineTo(c + Math.cos(a) * r1, c + Math.sin(a) * r1);
+    ctx.stroke();
+    if (i % 3 === 0) {
+      // Cardinal rune diamond
+      const rm = (r0 + r1) / 2;
+      const dx = c + Math.cos(a) * rm;
+      const dy = c + Math.sin(a) * rm;
+      ctx.fillStyle = `#${bright.getHexString()}`;
+      ctx.beginPath();
+      ctx.arc(dx, dy, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Geometric 6-point hexagram inside
+  ctx.strokeStyle = `#${bright.getHexString()}`;
+  ctx.lineWidth = 3;
+  const hexR = c - 116;
+  for (let t = 0; t < 2; t++) {
+    ctx.beginPath();
+    for (let i = 0; i <= 3; i++) {
+      const a = (i / 3) * Math.PI * 2 + (t * Math.PI) / 3;
+      const x = c + Math.cos(a) * hexR;
+      const y = c + Math.sin(a) * hexR;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Starry galaxy constellation cape texture inspired by arcane mage cloaks.
+ */
+export function createStarCapeTexture(baseHex: string, accentHex: string): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, size);
+  grad.addColorStop(0, '#1e1136');
+  grad.addColorStop(0.55, baseHex);
+  grad.addColorStop(1, '#122238');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Constellation lines
+  const stars = [
+    [36, 48], [88, 66], [122, 40], [174, 72], [218, 52],
+    [48, 134], [96, 152], [148, 118], [198, 148],
+    [62, 206], [134, 198], [188, 218], [226, 186],
+  ];
+  ctx.strokeStyle = 'rgba(94, 234, 212, 0.45)';
+  ctx.lineWidth = 1.5;
+  for (let i = 0; i < stars.length - 1; i++) {
+    if (i === 4 || i === 8) continue;
+    ctx.beginPath();
+    ctx.moveTo(stars[i][0], stars[i][1]);
+    ctx.lineTo(stars[i + 1][0], stars[i + 1][1]);
+    ctx.stroke();
+  }
+
+  // Glowing stars
+  for (const [x, y] of stars) {
+    ctx.fillStyle = accentHex;
+    ctx.shadowColor = accentHex;
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+
+  // Fine stardust sparkles
+  for (let i = 0; i < 65; i++) {
+    const sx = (i * 73) % size;
+    const sy = (i * 139) % size;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.85)' : 'rgba(167,243,208,0.65)';
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  // Ornate gold bottom hem
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(0, size - 14, size, 14);
+  ctx.fillStyle = '#fde68a';
+  ctx.fillRect(0, size - 16, size, 3);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Glowing runic fur/skin texture for arcane creatures like the Emerald Cat Mage.
+ */
+export function createRuneFurTexture(baseHex: string, runeHex: string): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle organic fur/skin shading strokes
+  ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 36; i++) {
+    const x = (i * 29) % size;
+    const y = (i * 47) % size;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 8, y + 14);
+    ctx.stroke();
+  }
+
+  // Glowing arcane swirl runes
+  ctx.strokeStyle = runeHex;
+  ctx.shadowColor = runeHex;
+  ctx.shadowBlur = 10;
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  const motifs = [
+    [54, 66, 22], [188, 72, 24], [128, 138, 28], [62, 198, 20], [192, 196, 22],
+  ];
+  for (const [cx, cy, r] of motifs) {
+    ctx.beginPath();
+    for (let a = 0; a < Math.PI * 3.1; a += 0.25) {
+      const sr = (a / (Math.PI * 3.1)) * r;
+      const x = cx + Math.cos(a) * sr;
+      const y = cy + Math.sin(a) * sr;
+      if (a === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Glowing crystal floating emote sprite texture for Like, Subscribe, Follow, Cheer, and Heart bursts!
+ */
+export function createEmoteTexture(emote: EmoteType): THREE.CanvasTexture {
+  const size = 192;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const c = size / 2;
+
+  const palette: Record<EmoteType, { fill: string; edge: string; glow: string; symbol: string; label: string }> = {
+    like: { fill: '#0284c7', edge: '#bae6fd', glow: '#38bdf8', symbol: '👍', label: 'LIKE' },
+    subscribe: { fill: '#dc2626', edge: '#fecaca', glow: '#f87171', symbol: '🔔', label: 'SUB' },
+    follow: { fill: '#7c3aed', edge: '#e9d5ff', glow: '#c084fc', symbol: '➕', label: 'FOLLOW' },
+    cheer: { fill: '#d97706', edge: '#fef08a', glow: '#facc15', symbol: '✨', label: 'CHEER' },
+    heart: { fill: '#db2777', edge: '#fbcfe8', glow: '#f472b6', symbol: '❤️', label: 'LOVE' },
+  };
+  const pal = palette[emote];
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Outer crystal diamond aura
+  ctx.save();
+  ctx.shadowColor = pal.glow;
+  ctx.shadowBlur = 22;
+  ctx.beginPath();
+  ctx.moveTo(c, 18);
+  ctx.lineTo(size - 24, c);
+  ctx.lineTo(c, size - 18);
+  ctx.lineTo(24, c);
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(0, 18, 0, size - 18);
+  grad.addColorStop(0, pal.edge);
+  grad.addColorStop(0.45, pal.fill);
+  grad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = grad;
+  ctx.globalAlpha = 0.92;
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = pal.edge;
+  ctx.stroke();
+  ctx.restore();
+
+  // Crisp emoji icon + short label
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 64px sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(pal.symbol, c, c - 10);
+
+  ctx.font = 'bold 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = pal.edge;
+  ctx.fillText(pal.label, c, c + 44);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }

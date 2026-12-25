@@ -3,6 +3,8 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
+import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,58 +22,254 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+// Dedicated v1beta client for gemini-3.8-flash-tts (SDK 3.0+ defaults to v1).
+const rawGeminiKey = process.env.GEMINI_API_KEY;
+const audioAi: GoogleGenAI | null =
+  rawGeminiKey && rawGeminiKey !== 'MY_GEMINI_API_KEY'
+    ? new GoogleGenAI({
+        apiKey: rawGeminiKey,
+        apiVersion: 'v1beta',
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      })
+    : null;
+
+const ALLOWED_VOICE_PRESETS = [
+  'hypeGamer',
+  'chillStreamer',
+  'proEsports',
+  'funnyTroll',
+  'shockedReact',
+  'arcaneMage',
+  'cozyStory',
+  'narratorEpic',
+  'natural',
+  'anime',
+  'robotic',
+  'alien',
+  'monster',
+  'chipmunk',
+  'echoSpirit',
+  'radio',
+] as const;
+
+const TTS_ACCENT_PROFILES: Record<string, { lang: string; instruction: string }> = {
+  'en-US': {
+    lang: 'en-US',
+    instruction:
+      'Speak with a natural native American English accent, casual US gamer cadence, clear diction, and authentic everyday rhythm.',
+  },
+  'en-GB': {
+    lang: 'en-GB',
+    instruction:
+      'Speak with an authentic native British UK English accent, natural London/Southern English streamer cadence, crisp consonants, and lively banter.',
+  },
+  'en-IN': {
+    lang: 'en-IN',
+    instruction:
+      'Speak with an authentic native Indian English accent, natural urban Indian gamer rhythm and warm conversational phrasing.',
+  },
+  'ko-KR': {
+    lang: 'ko-KR',
+    instruction:
+      'Speak like an authentic native Korean speaker with natural Seoul Korean accent, real Korean intonation, rhythm, and expressive streamer energy. If reading English words, pronounce them naturally with an authentic native Korean accent.',
+  },
+  'ja-JP': {
+    lang: 'ja-JP',
+    instruction:
+      'Speak like an authentic native Japanese speaker with natural Tokyo Japanese accent, conversational pitch accent, and lively gaming streamer reactions—never singing or flat anime chanting. If reading English words, pronounce them naturally with a genuine Japanese accent.',
+  },
+  'hi-IN-delhi': {
+    lang: 'hi-IN',
+    instruction:
+      'Speak like a real native Hindi speaker from Delhi (NCR) with an unmistakable casual Delhi accent, punchy energetic North Indian cadence, sharp conversational stress, and natural gamer banter (works seamlessly for Hindi, Hinglish, or English text).',
+  },
+  'hi-IN-maharashtra': {
+    lang: 'hi-IN',
+    instruction:
+      'Speak like a real native Hindi speaker from Maharashtra / Mumbai with an authentic Marathi-influenced Mumbai Hindi accent, relaxed punchy rhythm, expressive friendly intonation, and natural local streamer vibe (works seamlessly for Hindi, Hinglish, or English text).',
+  },
+  'or-IN': {
+    lang: 'or-IN',
+    instruction:
+      'Speak like an authentic native Odia speaker from Odisha with natural Odia melody, warm conversational cadence, and genuine native pronunciation (if given English or Romanized Odia, carry natural Odisha speaker intonation).',
+  },
+  'bn-IN': {
+    lang: 'bn-IN',
+    instruction:
+      'Speak like an authentic native Bengali speaker with warm natural Bengali intonation and expressive conversational rhythm.',
+  },
+  'ta-IN': {
+    lang: 'ta-IN',
+    instruction:
+      'Speak like an authentic native Tamil speaker with crisp natural Tamil rhythm and lively everyday gamer expression.',
+  },
+  'es-ES': {
+    lang: 'es-ES',
+    instruction:
+      'Speak like an authentic native Spanish speaker with natural expressive cadence, lively conversational warmth, and authentic accent.',
+  },
+  'fr-FR': {
+    lang: 'fr-FR',
+    instruction:
+      'Speak like an authentic native French speaker with relaxed Parisian conversational rhythm and genuine French accent.',
+  },
+  'de-DE': {
+    lang: 'de-DE',
+    instruction:
+      'Speak like an authentic native German speaker with crisp natural German cadence and engaging gamer delivery.',
+  },
+  'zh-CN': {
+    lang: 'zh-CN',
+    instruction:
+      'Speak like an authentic native Mandarin Chinese speaker with natural tones, conversational flow, and expressive streamer warmth.',
+  },
+};
+
+const TTS_PRESET_PROFILES: Record<string, { voice: string; style: string }> = {
+  hypeGamer: {
+    voice: 'Puck',
+    style:
+      'High-energy live gaming streamer reacting on Twitch or YouTube. Punchy natural conversational timing, genuine excitement, quick shifts in energy, talking directly to chat like a friend. Strictly spoken dialogue—never sing, never chant, never sound like a formal announcer.',
+  },
+  chillStreamer: {
+    voice: 'Zephyr',
+    style:
+      'Relaxed, charismatic late-night gamer co-host chatting casually with friends on stream. Warm natural tone, slight amusement, grounded conversational pacing. Never sing or sound robotic.',
+  },
+  proEsports: {
+    voice: 'Fenrir',
+    style:
+      'Focused competitive esports player giving sharp, confident callouts and quick reactions. Crisp, determined, natural spoken cadence with controlled hype. Never sing or drag syllables.',
+  },
+  funnyTroll: {
+    voice: 'Puck',
+    style:
+      'Witty, playful, slightly sarcastic gamer friend cracking jokes and teasing chat. Dry humor, cheeky emphasis, natural comedic timing. Spoken dialogue only, never sing-songy.',
+  },
+  shockedReact: {
+    voice: 'Puck',
+    style:
+      'Expressive gamer caught off-guard reacting to a crazy clutch moment. Genuinely surprised, dynamic volume swings, breathless excitement, raw spoken reaction—never singing.',
+  },
+  arcaneMage: {
+    voice: 'Charon',
+    style:
+      'Charismatic fantasy RPG mage-gamer narrating with dramatic gravitas and grounded confidence. Deep, textured, intriguing spoken voice—not chanting or singing.',
+  },
+  cozyStory: {
+    voice: 'Kore',
+    style:
+      'Warm, empathetic cozy streamer sharing a story with friends. Gentle natural pacing, clear emotion, comforting everyday speaking tone—never singing.',
+  },
+  narratorEpic: {
+    voice: 'Charon',
+    style:
+      'Gripping game trailer and lore narrator with rich low resonance and cinematic pauses. Natural spoken authority, never monotone or singing.',
+  },
+  natural: {
+    voice: 'Kore',
+    style:
+      'Everyday natural conversational host speaking directly to a viewer. Balanced, relaxed, clear, emotionally present—never flat, robotic, or singing.',
+  },
+  anime: {
+    voice: 'Kore',
+    style:
+      'Expressive, lively anime dub voice actor delivering natural spoken dialogue with bright emotion and clear beats. Keep it authentic spoken acting—NOT sing-songy and NOT overly squeaky.',
+  },
+  robotic: {
+    voice: 'Fenrir',
+    style:
+      'Crisp sci-fi AI companion speaking with clean precision, subtle metallic coolness, and sharp rhythmic pauses while remaining easily intelligible.',
+  },
+  alien: {
+    voice: 'Zephyr',
+    style:
+      'Intriguing otherworldly extraterrestrial traveler speaking thoughtfully with curious rising inflections, eerie calm, and crisp articulation.',
+  },
+  monster: {
+    voice: 'Charon',
+    style:
+      'Deep, rumbling boss monster speaking with heavy gravelly authority and menacing amusement. Natural dramatic delivery, never singing.',
+  },
+  chipmunk: {
+    voice: 'Puck',
+    style:
+      'Playful, quick-talking energetic mascot sidekick speaking briskly with cheeky humor and crisp spoken clarity—never singing.',
+  },
+  echoSpirit: {
+    voice: 'Zephyr',
+    style:
+      'Calm mystical spirit guide speaking softly with ethereal poise and grounded emotion. Smooth spoken dialogue, never chanting or singing.',
+  },
+  radio: {
+    voice: 'Fenrir',
+    style:
+      'Tactical squad leader speaking clearly over comms with brisk, punchy military-gamer urgency and zero fluff.',
+  },
+};
+
 const CHARACTER_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    name: { type: 'string', description: 'Short character name (1-2 words).' },
-    role: { type: 'string', description: 'Short archetype/persona title (2-4 words).' },
-    bio: { type: 'string', description: 'One short sentence describing personality.' },
-    skinTone: { type: 'string', description: 'Hex color for skin tone.' },
-    eyeColor: { type: 'string', description: 'Hex color for iris.' },
+    name: { type: 'string' },
+    role: { type: 'string' },
+    bio: { type: 'string' },
+    species: { type: 'string', enum: ['human', 'animal', 'fruit'] },
+    animalKind: { type: 'string', enum: ['fox', 'cat', 'bunny', 'bear', 'frog', 'shiba'] },
+    fruitKind: { type: 'string', enum: ['strawberry', 'pineapple', 'avocado', 'orange', 'peach', 'watermelon'] },
+    skinTone: { type: 'string' },
+    eyeColor: { type: 'string' },
     eyeStyle: { type: 'string', enum: ['round', 'sharp', 'gentle', 'starry'] },
     build: { type: 'string', enum: ['slim', 'standard', 'chibi', 'tall'] },
-    heightScale: { type: 'number', description: 'Scale between 0.85 and 1.15.' },
+    heightScale: { type: 'number' },
     hairStyle: {
       type: 'string',
       enum: ['bob', 'ponytail', 'spiky', 'twinTails', 'longWave', 'shortCrop', 'curly'],
     },
-    hairColor: { type: 'string', description: 'Hex color for main hair.' },
-    hairHighlight: { type: 'string', description: 'Hex color for hair tips/highlights.' },
+    bangStyle: { type: 'string', enum: ['straight', 'swept', 'parted', 'spiky'] },
+    hairColor: { type: 'string' },
+    hairHighlight: { type: 'string' },
     outfit: {
       type: 'string',
-      enum: ['hoodie', 'blazer', 'streetJacket', 'sweater', 'dress', 'cyberVest'],
+      enum: ['hoodie', 'blazer', 'streetJacket', 'sweater', 'dress', 'cyberVest', 'kimono', 'idolSkirt', 'arcaneMage'],
     },
-    outfitPrimary: { type: 'string', description: 'Hex color for main top clothing.' },
-    outfitSecondary: { type: 'string', description: 'Hex color for trim/accents.' },
-    bottomColor: { type: 'string', description: 'Hex color for pants or skirt.' },
-    shoeColor: { type: 'string', description: 'Hex color for shoes.' },
+    sleeveStyle: { type: 'string', enum: ['full', 'short', 'sleeveless'] },
+    outfitPrimary: { type: 'string' },
+    outfitSecondary: { type: 'string' },
+    bottomColor: { type: 'string' },
+    shoeColor: { type: 'string' },
     headAccessory: {
       type: 'string',
-      enum: ['none', 'catEars', 'headphones', 'glasses', 'halo', 'horns', 'crown', 'beanie', 'ribbon', 'visor'],
+      enum: ['none', 'catEars', 'headphones', 'glasses', 'halo', 'horns', 'crown', 'beanie', 'ribbon', 'visor', 'runeHalo'],
     },
-    accessoryColor: { type: 'string', description: 'Hex color for accessories.' },
+    accessoryColor: { type: 'string' },
     backAccessory: {
       type: 'string',
-      enum: ['none', 'backpack', 'wings', 'cape', 'floatingOrb'],
+      enum: ['none', 'backpack', 'wings', 'cape', 'floatingOrb', 'starCape', 'orbitOrbs'],
     },
     handProp: {
       type: 'string',
-      enum: ['none', 'microphone', 'wand', 'gamepad', 'mug'],
+      enum: ['none', 'microphone', 'wand', 'gamepad', 'mug', 'arcaneOrb'],
     },
-    blush: { type: 'number', description: 'Blush intensity from 0 to 1.' },
-    browThickness: { type: 'number', description: 'Brow thickness from 0.6 to 1.6.' },
-    pitch: { type: 'number', description: 'Suggested voice pitch from 0.65 to 1.45.' },
-    rate: { type: 'number', description: 'Suggested speech rate from 0.85 to 1.25.' },
-    moodHappiness: { type: 'number', description: 'Initial happiness 0 to 100.' },
-    moodAnger: { type: 'number', description: 'Initial anger 0 to 100.' },
-    moodSadness: { type: 'number', description: 'Initial sadness 0 to 100.' },
-    greeting: { type: 'string', description: 'A short intro line the character says aloud.' },
+    blush: { type: 'number' },
+    browThickness: { type: 'number' },
+    voicePreset: {
+      type: 'string',
+      enum: [...ALLOWED_VOICE_PRESETS],
+    },
+    pitch: { type: 'number' },
+    rate: { type: 'number' },
+    moodHappiness: { type: 'number' },
+    moodAnger: { type: 'number' },
+    moodSadness: { type: 'number' },
+    greeting: { type: 'string' },
   },
   required: [
-    'name', 'role', 'bio', 'skinTone', 'eyeColor', 'eyeStyle', 'build', 'heightScale',
-    'hairStyle', 'hairColor', 'hairHighlight', 'outfit', 'outfitPrimary', 'outfitSecondary',
-    'bottomColor', 'shoeColor', 'headAccessory', 'accessoryColor', 'backAccessory', 'handProp',
-    'blush', 'browThickness', 'pitch', 'rate', 'moodHappiness', 'moodAnger', 'moodSadness', 'greeting',
+    'name', 'role', 'bio', 'species', 'animalKind', 'fruitKind', 'skinTone', 'eyeColor', 'eyeStyle',
+    'build', 'heightScale', 'hairStyle', 'bangStyle', 'hairColor', 'hairHighlight', 'outfit',
+    'sleeveStyle', 'outfitPrimary', 'outfitSecondary', 'bottomColor', 'shoeColor', 'headAccessory',
+    'accessoryColor', 'backAccessory', 'handProp', 'blush', 'browThickness', 'voicePreset',
+    'pitch', 'rate', 'moodHappiness', 'moodAnger', 'moodSadness', 'greeting',
   ],
 };
 
@@ -87,6 +285,9 @@ function clamp(val: unknown, min: number, max: number, fallback: number): number
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
 }
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const ALLOWED_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
 
 function extractYouTubeVideoId(input: string): string | null {
   const trimmed = input.trim();
@@ -114,7 +315,7 @@ function extractYouTubeVideoId(input: string): string | null {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -126,26 +327,70 @@ async function startServer() {
 
   app.post('/api/generate-character', async (req, res) => {
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-    if (!prompt || prompt.length < 3 || prompt.length > 500) {
-      res.status(400).json({ error: 'Please enter a character description between 3 and 500 characters.' });
+    const media = req.body?.media as
+      | { kind?: string; mimeType?: string; data?: string }
+      | undefined;
+
+    const hasMedia = Boolean(media && typeof media.data === 'string' && media.data.length > 0);
+    if (!hasMedia && (prompt.length < 3 || prompt.length > 600)) {
+      res.status(400).json({ error: 'Enter a description (3–600 chars) or upload an image/video reference.' });
+      return;
+    }
+    if (prompt.length > 600) {
+      res.status(400).json({ error: 'Prompt must be 600 characters or fewer.' });
       return;
     }
 
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets, or use Quick Create below.',
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets, or use Local Quick Build.',
         code: 'MISSING_API_KEY',
       });
       return;
     }
 
     try {
+      const textInstruction = hasMedia
+        ? `Analyze the attached reference ${media?.kind === 'video' ? 'video' : 'image'} and user note "${prompt || 'Match the appearance, colors, outfit, species, and vibe'}". Design a cohesive 3D VTuber character matching it. Choose species = human, animal (fox/cat/bunny/bear/frog/shiba), or fruit (strawberry/pineapple/avocado/orange/peach/watermelon) if it depicts an animal or fruit character.`
+        : `Create a cohesive 3D VTuber character design matching this prompt: "${prompt}". Pick harmonious hex colors and the best species (human, animal, or fruit) plus matching voicePreset.`;
+
+      let interactionInput:
+        | string
+        | Array<
+            | { type: 'image'; mime_type: string; data: string }
+            | { type: 'video'; mime_type: string; data: string }
+            | { type: 'text'; text: string }
+          > = textInstruction;
+
+      if (hasMedia && media && typeof media.data === 'string') {
+        const mime = typeof media.mimeType === 'string' ? media.mimeType : '';
+        const cleanedData = media.data.replace(/^data:[^;]+;base64,/, '');
+        if (cleanedData.length > 14_000_000) {
+          res.status(413).json({ error: 'Uploaded media is too large. Please keep images under 6 MB and clips under 8 MB.' });
+          return;
+        }
+        if (media.kind === 'video' && ALLOWED_VIDEO_MIMES.has(mime)) {
+          interactionInput = [
+            { type: 'video', mime_type: mime, data: cleanedData },
+            { type: 'text', text: textInstruction },
+          ];
+        } else if (ALLOWED_IMAGE_MIMES.has(mime)) {
+          interactionInput = [
+            { type: 'image', mime_type: mime, data: cleanedData },
+            { type: 'text', text: textInstruction },
+          ];
+        } else {
+          res.status(400).json({ error: 'Unsupported media format. Upload PNG, JPEG, WebP, MP4, or WebM.' });
+          return;
+        }
+      }
+
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
-        input: `Create a cohesive 3D VTuber character design matching this prompt: "${prompt}". Pick harmonious, visually appealing hex colors (avoid muddy grays or garish pure neon unless explicitly requested).`,
+        input: interactionInput,
         system_instruction:
-          'You design expressive, stylized 3D VTuber studio characters. Return ONLY JSON conforming to the schema. Ensure skinTone, hairColor, hairHighlight, outfitPrimary, outfitSecondary, bottomColor, shoeColor, eyeColor, and accessoryColor are valid 6-digit hex strings like #2d3748.',
+          'You design expressive, stylized 3D VTuber studio characters (human, animal, or fruit mascots). Return ONLY JSON conforming to the schema with valid 6-digit hex color strings.',
         store: false,
         generation_config: { thinking_level: 'low' },
         response_format: {
@@ -166,37 +411,45 @@ async function startServer() {
         name: typeof parsed.name === 'string' ? parsed.name.slice(0, 32) : 'Vesper',
         role: typeof parsed.role === 'string' ? parsed.role.slice(0, 48) : 'Stage Host',
         bio: typeof parsed.bio === 'string' ? parsed.bio.slice(0, 140) : '',
+        species: ['human', 'animal', 'fruit'].includes(parsed.species) ? parsed.species : 'human',
+        animalKind: ['fox', 'cat', 'bunny', 'bear', 'frog', 'shiba'].includes(parsed.animalKind) ? parsed.animalKind : 'fox',
+        fruitKind: ['strawberry', 'pineapple', 'avocado', 'orange', 'peach', 'watermelon'].includes(parsed.fruitKind) ? parsed.fruitKind : 'strawberry',
         skinTone: sanitizeHex(parsed.skinTone, '#f1c7a6'),
         eyeColor: sanitizeHex(parsed.eyeColor, '#3b82f6'),
         eyeStyle: ['round', 'sharp', 'gentle', 'starry'].includes(parsed.eyeStyle) ? parsed.eyeStyle : 'round',
         build: ['slim', 'standard', 'chibi', 'tall'].includes(parsed.build) ? parsed.build : 'standard',
-        heightScale: clamp(parsed.heightScale, 0.85, 1.15, 1.0),
+        heightScale: clamp(parsed.heightScale, 0.82, 1.18, 1.0),
         hairStyle: ['bob', 'ponytail', 'spiky', 'twinTails', 'longWave', 'shortCrop', 'curly'].includes(parsed.hairStyle)
           ? parsed.hairStyle
           : 'bob',
+        bangStyle: ['straight', 'swept', 'parted', 'spiky'].includes(parsed.bangStyle) ? parsed.bangStyle : 'swept',
         hairColor: sanitizeHex(parsed.hairColor, '#2e3440'),
         hairHighlight: sanitizeHex(parsed.hairHighlight, '#7aa2f7'),
-        outfit: ['hoodie', 'blazer', 'streetJacket', 'sweater', 'dress', 'cyberVest'].includes(parsed.outfit)
+        outfit: ['hoodie', 'blazer', 'streetJacket', 'sweater', 'dress', 'cyberVest', 'kimono', 'idolSkirt', 'arcaneMage'].includes(parsed.outfit)
           ? parsed.outfit
           : 'streetJacket',
+        sleeveStyle: ['full', 'short', 'sleeveless'].includes(parsed.sleeveStyle) ? parsed.sleeveStyle : 'full',
         outfitPrimary: sanitizeHex(parsed.outfitPrimary, '#2b3245'),
         outfitSecondary: sanitizeHex(parsed.outfitSecondary, '#f59e0b'),
         bottomColor: sanitizeHex(parsed.bottomColor, '#1f2430'),
         shoeColor: sanitizeHex(parsed.shoeColor, '#e2e8f0'),
         headAccessory: [
-          'none', 'catEars', 'headphones', 'glasses', 'halo', 'horns', 'crown', 'beanie', 'ribbon', 'visor',
+          'none', 'catEars', 'headphones', 'glasses', 'halo', 'horns', 'crown', 'beanie', 'ribbon', 'visor', 'runeHalo',
         ].includes(parsed.headAccessory)
           ? parsed.headAccessory
           : 'none',
         accessoryColor: sanitizeHex(parsed.accessoryColor, '#f59e0b'),
-        backAccessory: ['none', 'backpack', 'wings', 'cape', 'floatingOrb'].includes(parsed.backAccessory)
+        backAccessory: ['none', 'backpack', 'wings', 'cape', 'floatingOrb', 'starCape', 'orbitOrbs'].includes(parsed.backAccessory)
           ? parsed.backAccessory
           : 'none',
-        handProp: ['none', 'microphone', 'wand', 'gamepad', 'mug'].includes(parsed.handProp)
+        handProp: ['none', 'microphone', 'wand', 'gamepad', 'mug', 'arcaneOrb'].includes(parsed.handProp)
           ? parsed.handProp
           : 'none',
         blush: clamp(parsed.blush, 0, 1, 0.35),
         browThickness: clamp(parsed.browThickness, 0.6, 1.6, 1.0),
+        voicePreset: (ALLOWED_VOICE_PRESETS as readonly string[]).includes(parsed.voicePreset)
+          ? parsed.voicePreset
+          : 'hypeGamer',
         pitch: clamp(parsed.pitch, 0.5, 1.8, 1.0),
         rate: clamp(parsed.rate, 0.7, 1.4, 1.0),
         moodHappiness: clamp(parsed.moodHappiness, 0, 100, 35),
@@ -210,10 +463,382 @@ async function startServer() {
       const msg = err instanceof Error ? err.message : 'Character generation failed.';
       console.error('Error in /api/generate-character:', msg);
       res.status(502).json({
-        error: 'Unable to generate character right now. Check GEMINI_API_KEY in Settings > Secrets or retry.',
+        error: 'Unable to generate character from input. Check GEMINI_API_KEY in Settings > Secrets or retry with a smaller file.',
       });
     }
   });
+
+  app.post('/api/tts', async (req, res) => {
+    if (!audioAi) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured on the server for native AI voices.',
+        code: 'MISSING_API_KEY',
+      });
+      return;
+    }
+
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (text.length < 1 || text.length > 800) {
+      res.status(400).json({ error: 'Text must be between 1 and 800 characters.' });
+      return;
+    }
+
+    const accentKey =
+      typeof req.body?.accent === 'string' && req.body.accent in TTS_ACCENT_PROFILES
+        ? req.body.accent
+        : 'en-US';
+    const presetKey =
+      typeof req.body?.preset === 'string' && req.body.preset in TTS_PRESET_PROFILES
+        ? req.body.preset
+        : 'hypeGamer';
+    const genderKey = ['female', 'male', 'neutral'].includes(req.body?.gender)
+      ? (req.body.gender as 'female' | 'male' | 'neutral')
+      : 'neutral';
+    const ageKey = ['child', 'teen', 'youngAdult', 'adult', 'senior'].includes(req.body?.ageGroup)
+      ? (req.body.ageGroup as 'child' | 'teen' | 'youngAdult' | 'adult' | 'senior')
+      : 'youngAdult';
+
+    const rawMood = req.body?.mood as
+      | { happiness?: unknown; anger?: unknown; sadness?: unknown; surprise?: unknown }
+      | undefined;
+    const happiness = clamp(rawMood?.happiness, 0, 100, 0);
+    const anger = clamp(rawMood?.anger, 0, 100, 0);
+    const sadness = clamp(rawMood?.sadness, 0, 100, 0);
+    const surprise = clamp(rawMood?.surprise, 0, 100, 0);
+
+    const moodHints: string[] = [];
+    if (happiness >= 60) moodHints.push('genuinely hyped, smiling, upbeat');
+    if (anger >= 55) moodHints.push('passionate, fired up, annoyed competitive energy');
+    if (sadness >= 55) moodHints.push('disappointed, heavy-hearted, deflated sighing tone');
+    if (surprise >= 55) moodHints.push('stunned, shocked, wide-eyed surprise');
+    const moodClause =
+      moodHints.length > 0
+        ? `Current emotional state: ${moodHints.join(', ')}.`
+        : 'Current emotional state: naturally expressive and engaged.';
+
+    const accent = TTS_ACCENT_PROFILES[accentKey];
+    const preset = TTS_PRESET_PROFILES[presetKey];
+
+    const ageDescriptions: Record<typeof ageKey, string> = {
+      child: 'a young kid (around 8–11 years old) with a naturally bright, youthful speaking voice',
+      teen: 'a teenager (around 14–17 years old) with lively youthful energy',
+      youngAdult: 'a young adult streamer (around 18–29 years old) with punchy everyday charisma',
+      adult: 'a mature adult (around 30–50 years old) with a grounded, confident tone',
+      senior: 'an older senior/elder (60+ years old) with warm, seasoned wisdom and slightly textured tone',
+    };
+    const genderLabel =
+      genderKey === 'female'
+        ? 'female'
+        : genderKey === 'male'
+          ? 'male'
+          : 'androgynous gender-neutral';
+
+    // Select the closest base voice matching both gender and preset persona
+    let selectedVoice = preset.voice;
+    if (genderKey === 'female') {
+      selectedVoice = ['arcaneMage', 'cozyStory', 'echoSpirit', 'chillStreamer', 'alien'].includes(presetKey)
+        ? 'Zephyr'
+        : 'Kore';
+    } else if (genderKey === 'male') {
+      selectedVoice = ['arcaneMage', 'narratorEpic', 'monster'].includes(presetKey)
+        ? 'Charon'
+        : ['proEsports', 'radio', 'robotic'].includes(presetKey)
+          ? 'Fenrir'
+          : 'Puck';
+    }
+
+    const stylePrompt = [
+      `Speaker profile: ${genderLabel} voice sounding like ${ageDescriptions[ageKey]}.`,
+      preset.style,
+      accent.instruction,
+      moodClause,
+      'IMPORTANT: Read aloud purely as natural spoken speech like a real person talking live on a gaming stream. Do NOT sing, do NOT add musical pitch contours, do NOT stretch vowels into melodies.',
+    ].join(' ');
+
+    try {
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.8-flash-tts',
+        input: [
+          {
+            type: 'text',
+            text,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: stylePrompt,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: accent.lang,
+              voice: selectedVoice,
+            },
+          ],
+        },
+        store: false,
+      });
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({ error: 'The TTS model returned no audio data.' });
+        return;
+      }
+
+      res.json({
+        mimeType: 'audio/wav',
+        audioBase64: audio.data,
+        accent: accentKey,
+        preset: presetKey,
+        gender: genderKey,
+        ageGroup: ageKey,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'TTS generation failed.';
+      console.error('Error in /api/tts:', msg);
+      res.status(502).json({
+        error: 'Native AI voice generation failed. Using browser fallback.',
+      });
+    }
+  });
+
+  // --- Direct RTMP/RTMPS live stream relay (YouTube, Twitch, Kick, Custom RTMP) ---
+  interface StreamSession {
+    id: string;
+    platform: string;
+    proc: ChildProcessWithoutNullStreams;
+    startedAt: number;
+    streamKey: string;
+    bytesSent: number;
+    lastError: string | null;
+    idleTimer: NodeJS.Timeout | null;
+  }
+
+  let activeStream: StreamSession | null = null;
+  const ffmpegAvailable = fs.existsSync('/usr/bin/ffmpeg') || fs.existsSync('/usr/local/bin/ffmpeg');
+
+  function isBlockedHost(hostname: string): boolean {
+    const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h.endsWith('.local')) return true;
+    if (h.startsWith('::ffff:') || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true;
+    if (/^(0x[0-9a-f]+|\d+)$/i.test(h)) return true;
+    if (/^127\./.test(h)) return true;
+    if (/^10\./.test(h)) return true;
+    if (/^192\.168\./.test(h)) return true;
+    if (/^169\.254\./.test(h)) return true;
+    const m = /^172\.(\d+)\./.exec(h);
+    if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true;
+    return false;
+  }
+
+  function validateRtmpTarget(ingestUrl: string, streamKey: string): string | null {
+    const cleanUrl = ingestUrl.trim();
+    const cleanKey = streamKey.trim();
+    if (!cleanKey || cleanKey.length > 260 || /[\r\n\0\s]/.test(cleanKey)) {
+      return null;
+    }
+    if (/[\r\n\0\s]/.test(cleanUrl)) {
+      return null;
+    }
+    try {
+      const parsed = new URL(cleanUrl);
+      if (parsed.protocol !== 'rtmp:' && parsed.protocol !== 'rtmps:') {
+        return null;
+      }
+      if (isBlockedHost(parsed.hostname)) {
+        return null;
+      }
+      const trimmedBase = cleanUrl.replace(/\/+$/, '');
+      return `${trimmedBase}/${cleanKey}`;
+    } catch {
+      return null;
+    }
+  }
+
+  function stopActiveStream() {
+    if (!activeStream) return;
+    const sess = activeStream;
+    activeStream = null;
+    if (sess.idleTimer) clearTimeout(sess.idleTimer);
+    try {
+      sess.proc.stdin.end();
+    } catch {
+      // ignore
+    }
+    try {
+      sess.proc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+
+  function redactKey(text: string, key: string): string {
+    if (!key) return text;
+    return text.split(key).join('***REDACTED***');
+  }
+
+  app.get('/api/stream/status', (_req, res) => {
+    res.json({
+      ffmpegAvailable,
+      active: Boolean(activeStream),
+      platform: activeStream?.platform ?? null,
+      startedAt: activeStream?.startedAt ?? null,
+      bytesSent: activeStream?.bytesSent ?? 0,
+      lastError: activeStream?.lastError ?? null,
+    });
+  });
+
+  app.post('/api/stream/start', (req, res) => {
+    if (!ffmpegAvailable) {
+      res.status(503).json({
+        error: 'ffmpeg is not installed on this server. Use the OBS Browser Source URL or install ffmpeg locally to push RTMP directly.',
+      });
+      return;
+    }
+
+    const platform = typeof req.body?.platform === 'string' ? req.body.platform.slice(0, 24) : 'custom';
+    const ingestUrl = typeof req.body?.ingestUrl === 'string' ? req.body.ingestUrl : '';
+    const streamKey = typeof req.body?.streamKey === 'string' ? req.body.streamKey : '';
+    const hasAudio = Boolean(req.body?.hasAudio);
+    const fps = clamp(req.body?.fps, 24, 60, 30);
+    const videoBitrateKbps = clamp(req.body?.bitrateKbps, 1200, 6000, 2500);
+
+    const fullTarget = validateRtmpTarget(ingestUrl, streamKey);
+    if (!fullTarget) {
+      res.status(400).json({
+        error: 'Enter a valid public RTMP/RTMPS ingest URL and a valid stream key (no spaces).',
+      });
+      return;
+    }
+
+    // Stop any previous session cleanly
+    stopActiveStream();
+
+    const args: string[] = [
+      '-loglevel', 'warning',
+      '-fflags', '+genpts',
+      '-f', 'webm',
+      '-i', 'pipe:0',
+    ];
+    if (!hasAudio) {
+      // Inject silent stereo AAC track so YouTube/Twitch/Kick always accept the feed
+      args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-shortest');
+    }
+    args.push(
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-tune', 'zerolatency',
+      '-pix_fmt', 'yuv420p',
+      '-r', String(fps),
+      '-g', String(fps * 2),
+      '-b:v', `${videoBitrateKbps}k`,
+      '-maxrate', `${videoBitrateKbps}k`,
+      '-bufsize', `${videoBitrateKbps * 2}k`,
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-ar', '44100',
+      '-ac', '2',
+      '-f', 'flv',
+      fullTarget
+    );
+
+    try {
+      const proc = spawn('ffmpeg', args, { shell: false });
+      const sessionId = crypto.randomUUID();
+      const session: StreamSession = {
+        id: sessionId,
+        platform,
+        proc,
+        startedAt: Date.now(),
+        streamKey: streamKey.trim(),
+        bytesSent: 0,
+        lastError: null,
+        idleTimer: null,
+      };
+
+      const resetIdle = () => {
+        if (session.idleTimer) clearTimeout(session.idleTimer);
+        session.idleTimer = setTimeout(() => {
+          if (activeStream?.id === sessionId) {
+            stopActiveStream();
+          }
+        }, 45_000);
+      };
+      resetIdle();
+
+      proc.stderr.on('data', (buf: Buffer) => {
+        const line = redactKey(buf.toString('utf8').trim(), session.streamKey).slice(0, 260);
+        if (line) {
+          session.lastError = line;
+        }
+      });
+
+      proc.on('error', (err) => {
+        session.lastError = redactKey(err.message, session.streamKey).slice(0, 200);
+        if (activeStream?.id === sessionId) activeStream = null;
+      });
+
+      proc.on('close', () => {
+        if (session.idleTimer) clearTimeout(session.idleTimer);
+        if (activeStream?.id === sessionId) activeStream = null;
+      });
+
+      activeStream = session;
+      res.json({ ok: true, sessionId, platform, startedAt: session.startedAt });
+    } catch {
+      res.status(500).json({ error: 'Could not launch ffmpeg stream relay.' });
+    }
+  });
+
+  app.post(
+    '/api/stream/chunk',
+    express.raw({ type: 'application/octet-stream', limit: '5mb' }),
+    (req, res) => {
+      const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+      if (!activeStream || activeStream.id !== sessionId) {
+        res.status(409).json({
+          error: activeStream?.lastError || 'Live stream relay is not active.',
+          active: false,
+        });
+        return;
+      }
+      const chunk = req.body as Buffer;
+      if (!Buffer.isBuffer(chunk) || chunk.length === 0) {
+        res.status(400).json({ error: 'Empty video chunk.' });
+        return;
+      }
+
+      if (activeStream.idleTimer) clearTimeout(activeStream.idleTimer);
+      const currentSess = activeStream;
+      currentSess.idleTimer = setTimeout(() => {
+        if (activeStream?.id === currentSess.id) stopActiveStream();
+      }, 45_000);
+
+      try {
+        if (currentSess.proc.stdin.writable) {
+          currentSess.proc.stdin.write(chunk);
+          currentSess.bytesSent += chunk.length;
+        }
+        res.json({ ok: true, bytesSent: currentSess.bytesSent });
+      } catch {
+        stopActiveStream();
+        res.status(502).json({ error: 'Failed writing media chunk to live stream relay.', active: false });
+      }
+    }
+  );
+
+  app.post('/api/stream/stop', (req, res) => {
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+    if (activeStream && (!sessionId || activeStream.id === sessionId)) {
+      stopActiveStream();
+    }
+    res.json({ ok: true });
+  });
+
+  process.on('exit', () => stopActiveStream());
 
   app.post('/api/youtube-chat', async (req, res) => {
     const apiKey = process.env.YOUTUBE_API_KEY;
