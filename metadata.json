@@ -1,0 +1,6 @@
+{
+  "name": "Kairo Stage",
+  "description": "Local-first 3D VTuber broadcast studio with prompt-created avatars, real-time webcam tracking, multi-character physics stage, custom voices, live chat reader, and OBS output.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
