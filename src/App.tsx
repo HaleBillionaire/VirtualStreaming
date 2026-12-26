@@ -96,6 +96,7 @@ function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberC
       },
     },
     voice: {
+      enabled: rawVoice.enabled ?? true,
       accent:
         rawVoice.accent && VOICE_ACCENTS.some((a) => a.value === rawVoice.accent)
           ? rawVoice.accent
@@ -204,6 +205,7 @@ export default function App() {
 
   // Voices & Custom Samples
   const [speakingCharacterId, setSpeakingCharacterId] = useState<string | null>(null);
+  const speakingCharIdRef = useRef<string | null>(null);
   const [isRecordingSample, setIsRecordingSample] = useState(false);
   const [voiceSavedFlash, setVoiceSavedFlash] = useState(false);
   const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
@@ -315,7 +317,10 @@ export default function App() {
     modulatorRef.current = new VoiceModulatorEngine();
     micCaptureRef.current = new MicSpeechCapture();
     const engine = new CharacterSpeechEngine(
-      (charId) => setSpeakingCharacterId(charId),
+      (charId) => {
+        speakingCharIdRef.current = charId;
+        setSpeakingCharacterId(charId);
+      },
       (val) => {
         speechPulseRef.current = val;
       },
@@ -369,7 +374,7 @@ export default function App() {
     const next = speechQueueRef.current.shift()!;
     setQueueCount(speechQueueRef.current.length);
     const char = charactersRef.current.find((c) => c.id === next.charId) ?? charactersRef.current[0];
-    if (!char) {
+    if (!char || char.voice.enabled === false) {
       startNextQueuedSpeech();
       return;
     }
@@ -384,6 +389,14 @@ export default function App() {
     (charId: string, text: string, source: SpeechSource = 'manual') => {
       const clean = text.trim();
       if (!clean || !speechRef.current) return;
+
+      const targetChar = charactersRef.current.find((c) => c.id === charId);
+      if (!targetChar || targetChar.voice.enabled === false) {
+        if (source === 'manual' && targetChar) {
+          setVoiceStatusNote(`Voice is OFF for ${targetChar.name} — no prompt sent to TTS.`);
+        }
+        return;
+      }
 
       const mode = priorityModeRef.current;
       const incomingRank = getPriorityRank(source, mode);
@@ -803,6 +816,33 @@ export default function App() {
       )
     );
   }, []);
+
+  const toggleCharacterVoice = useCallback(
+    (id: string) => {
+      const target = charactersRef.current.find((c) => c.id === id);
+      if (!target) return;
+      const nextEnabled = target.voice.enabled === false;
+      setCharacters((prev) =>
+        prev.map((c) =>
+          c.id === id ? { ...c, voice: { ...c.voice, enabled: nextEnabled } } : c
+        )
+      );
+      if (!nextEnabled) {
+        speechQueueRef.current = speechQueueRef.current.filter((item) => item.charId !== id);
+        setQueueCount(speechQueueRef.current.length);
+        if (speakingCharIdRef.current === id) {
+          speechRef.current?.stop();
+          startNextQueuedSpeech();
+        }
+        if (activeCharIdRef.current === id) {
+          setVoiceStatusNote(`Voice OFF for ${target.name} — no prompts will be sent to TTS.`);
+        }
+      } else if (activeCharIdRef.current === id) {
+        setVoiceStatusNote(`Voice ON for ${target.name}.`);
+      }
+    },
+    [startNextQueuedSpeech]
+  );
 
   const handleSaveVoiceProfile = useCallback(() => {
     try {
@@ -1467,6 +1507,7 @@ export default function App() {
           activeCharacter={activeCharacter}
           onSelectCharacter={setActiveCharacterId}
           onToggleOnStage={toggleCharacterOnStage}
+          onToggleCharacterVoice={toggleCharacterVoice}
           onUpdateCharacterHotkey={updateCharacterHotkey}
           onRebindingChange={(active) => {
             rebindingHotkeyRef.current = active;
@@ -1544,6 +1585,7 @@ export default function App() {
           character={activeCharacter}
           characters={characters}
           onToggleCharacterOnStage={toggleCharacterOnStage}
+          onToggleCharacterVoice={toggleCharacterVoice}
           onShowAllCharacters={showAllCharacters}
           cameraPreset={cameraPreset}
           onChangeCameraPreset={setCameraPreset}

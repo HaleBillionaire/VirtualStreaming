@@ -8,6 +8,7 @@ import {
   Mic,
   Square,
   Volume2,
+  VolumeX,
   Play,
   Check,
   Sparkles,
@@ -85,6 +86,7 @@ interface CharacterStudioPanelProps {
   activeCharacter: VTuberCharacter;
   onSelectCharacter: (id: string) => void;
   onToggleOnStage: (id: string) => void;
+  onToggleCharacterVoice: (id: string) => void;
   onUpdateCharacterHotkey: (id: string, hotkey: string) => void;
   onRebindingChange?: (rebinding: boolean) => void;
   onDeleteCharacter: (id: string) => void;
@@ -595,6 +597,31 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                         {isRebinding ? 'Press…' : hk || 'Key'}
                       </button>
                       <button
+                        type="button"
+                        onClick={() => props.onToggleCharacterVoice(c.id)}
+                        title={
+                          c.voice.enabled === false
+                            ? `Turn voice ON for ${c.name}`
+                            : `Turn voice OFF for ${c.name} (skips all TTS requests)`
+                        }
+                        aria-label={
+                          c.voice.enabled === false
+                            ? `Turn voice ON for ${c.name}`
+                            : `Turn voice OFF for ${c.name}`
+                        }
+                        className={`p-1 rounded border cursor-pointer transition-colors ${
+                          c.voice.enabled === false
+                            ? 'bg-rose-500/20 border-rose-400/40 text-rose-300 hover:bg-rose-500/30'
+                            : 'bg-white/[0.06] border-white/15 text-emerald-300 hover:bg-white/12'
+                        }`}
+                      >
+                        {c.voice.enabled === false ? (
+                          <VolumeX className="w-3 h-3" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                      </button>
+                      <button
                         onClick={() => props.onToggleOnStage(c.id)}
                         title={c.onStage ? 'Hide character (Disappear)' : 'Show character (Appear)'}
                         className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
@@ -899,6 +926,42 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
         {/* VOICE STUDIO TAB (Clean 11:37 Single-Engine Native Voices) */}
         {tab === 'voice' && (
           <div className="space-y-4">
+            {/* Per-Character Voice ON / OFF Switch */}
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-black/40 border border-white/10">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white truncate">
+                  {activeCharacter.name} Voice
+                </div>
+                <div className="text-[10px] text-slate-400 leading-snug">
+                  {activeCharacter.voice.enabled === false
+                    ? 'OFF — no prompts are sent to TTS; gestures & moods still run.'
+                    : 'ON — speaks with selected voice, accent, and emotions.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={activeCharacter.voice.enabled !== false}
+                aria-label={`Toggle voice for ${activeCharacter.name}`}
+                onClick={() => props.onToggleCharacterVoice(activeCharacter.id)}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold border shrink-0 cursor-pointer transition-colors ${
+                  activeCharacter.voice.enabled === false
+                    ? 'bg-rose-500/20 border-rose-400/50 text-rose-200 hover:bg-rose-500/30'
+                    : 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 hover:bg-emerald-500/35'
+                }`}
+              >
+                {activeCharacter.voice.enabled === false ? (
+                  <>
+                    <VolumeX className="w-3.5 h-3.5" /> OFF
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" /> ON
+                  </>
+                )}
+              </button>
+            </div>
+
             {/* Native Language & Regional Accent */}
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-white">Language & Native Accent</div>

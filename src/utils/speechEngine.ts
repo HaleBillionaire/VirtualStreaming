@@ -259,6 +259,11 @@ export class CharacterSpeechEngine {
       return;
     }
 
+    if (voiceConfig.enabled === false) {
+      onEnd?.();
+      return;
+    }
+
     this.stop();
     const myGen = ++this.generation;
     this.activeCharId = characterId;
@@ -481,6 +486,9 @@ export class CharacterSpeechEngine {
   ): Promise<{ ok: boolean; error?: string }> {
     const clean = text.trim();
     if (!clean) return { ok: false, error: 'Enter a line first.' };
+    if (voiceConfig.enabled === false) {
+      return { ok: false, error: 'Voice is turned OFF for this character.' };
+    }
     const cacheKey = this.buildCacheKey(clean, voiceConfig, mood);
 
     const cachedWav = this.wavCache.get(cacheKey);

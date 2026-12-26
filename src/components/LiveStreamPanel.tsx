@@ -6,6 +6,7 @@ import {
   Video,
   Image as ImageIcon,
   Volume2,
+  VolumeX,
   Send,
   Copy,
   Check,
@@ -67,6 +68,7 @@ interface LiveStreamPanelProps {
   character: VTuberCharacter;
   characters: VTuberCharacter[];
   onToggleCharacterOnStage: (id: string) => void;
+  onToggleCharacterVoice: (id: string) => void;
   onShowAllCharacters: () => void;
   cameraPreset: CameraPreset;
   onChangeCameraPreset: (p: CameraPreset) => void;
@@ -466,34 +468,58 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                   Show All (Shift+A)
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-1">
+              <div className="grid grid-cols-1 gap-1">
                 {props.characters.map((c, idx) => {
                   const hk = getCharacterToggleHotkey(c, idx);
+                  const voiceOn = c.voice.enabled !== false;
                   return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => props.onToggleCharacterOnStage(c.id)}
-                      className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded text-[10px] border cursor-pointer transition-colors ${
-                        c.onStage
-                          ? 'bg-emerald-600/25 border-emerald-400/45 text-emerald-100 hover:bg-emerald-600/35'
-                          : 'bg-white/[0.04] border-white/10 text-slate-400 hover:bg-white/10'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1 min-w-0 truncate">
-                        {c.onStage ? (
-                          <Eye className="w-3 h-3 shrink-0 text-emerald-300" />
-                        ) : (
-                          <EyeOff className="w-3 h-3 shrink-0 text-slate-500" />
+                    <div key={c.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => props.onToggleCharacterOnStage(c.id)}
+                        className={`flex-1 min-w-0 flex items-center justify-between gap-1.5 px-2 py-1.5 rounded text-[10px] border cursor-pointer transition-colors ${
+                          c.onStage
+                            ? 'bg-emerald-600/25 border-emerald-400/45 text-emerald-100 hover:bg-emerald-600/35'
+                            : 'bg-white/[0.04] border-white/10 text-slate-400 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1 min-w-0 truncate">
+                          {c.onStage ? (
+                            <Eye className="w-3 h-3 shrink-0 text-emerald-300" />
+                          ) : (
+                            <EyeOff className="w-3 h-3 shrink-0 text-slate-500" />
+                          )}
+                          <span className="truncate font-medium">{c.name}</span>
+                        </span>
+                        {hk && (
+                          <kbd className="px-1 py-0.5 rounded bg-black/45 border border-white/15 font-mono text-[9px] text-amber-300 shrink-0">
+                            {hk}
+                          </kbd>
                         )}
-                        <span className="truncate font-medium">{c.name}</span>
-                      </span>
-                      {hk && (
-                        <kbd className="px-1 py-0.5 rounded bg-black/45 border border-white/15 font-mono text-[9px] text-amber-300 shrink-0">
-                          {hk}
-                        </kbd>
-                      )}
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => props.onToggleCharacterVoice(c.id)}
+                        title={
+                          voiceOn
+                            ? `Voice ON for ${c.name} — click to mute (skips TTS)`
+                            : `Voice OFF for ${c.name} — click to unmute`
+                        }
+                        aria-label={voiceOn ? `Turn voice OFF for ${c.name}` : `Turn voice ON for ${c.name}`}
+                        className={`flex items-center gap-1 px-2 py-1.5 rounded text-[10px] font-medium border shrink-0 cursor-pointer transition-colors ${
+                          voiceOn
+                            ? 'bg-white/[0.06] border-white/15 text-emerald-300 hover:bg-white/12'
+                            : 'bg-rose-500/20 border-rose-400/40 text-rose-300 hover:bg-rose-500/30'
+                        }`}
+                      >
+                        {voiceOn ? (
+                          <Volume2 className="w-3 h-3" />
+                        ) : (
+                          <VolumeX className="w-3 h-3" />
+                        )}
+                        {voiceOn ? 'On' : 'Off'}
+                      </button>
+                    </div>
                   );
                 })}
               </div>

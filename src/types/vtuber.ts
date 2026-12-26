@@ -154,6 +154,7 @@ export type SpeechSource = 'engage' | 'mic' | 'story' | 'chat' | 'reply' | 'manu
 export type VoiceSpeedMode = 'fast' | 'instant' | 'studio';
 
 export interface VoiceConfig {
+  enabled?: boolean; // default true; when false, no prompt is ever sent to TTS
   accent: VoiceAccent;
   gender: VoiceGender;
   ageGroup: VoiceAgeGroup;
