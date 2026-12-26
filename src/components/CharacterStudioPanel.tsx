@@ -22,10 +22,14 @@ import {
   Keyboard,
   Download,
   Server,
+  Globe,
 } from 'lucide-react';
 import type {
+  BadgePlacement,
   BodyProportions,
   CharacterAppearance,
+  CharacterChannelBinding,
+  StreamPlatform,
   StudioTab,
   VoiceAccent,
   VoiceConfig,
@@ -52,6 +56,7 @@ import {
   SKIN_TONES,
   SLEEVE_STYLES,
   SPECIES_OPTIONS,
+  STREAM_PLATFORMS,
   VOICE_ACCENTS,
   VOICE_AGE_GROUPS,
   VOICE_GENDERS,
@@ -94,6 +99,7 @@ interface CharacterStudioPanelProps {
   onUpdateAppearance: (patch: Partial<CharacterAppearance>) => void;
   onUpdateProportions: (patch: Partial<BodyProportions>) => void;
   onUpdateVoice: (patch: Partial<VoiceConfig>) => void;
+  onUpdateChannel: (patch: Partial<CharacterChannelBinding>) => void;
   onSaveVoiceProfile: () => void;
   onSpawnFromKit: (kit: StoreCharacterKit) => void;
   onGenerateWithAI: (prompt: string, media?: UploadedMediaPayload | null) => Promise<void>;
@@ -580,6 +586,9 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                                 ? c.appearance.fruitKind
                                 : 'Human'}{' '}
                             · {c.voice.modulation?.preset ?? 'natural'}
+                            {c.channel?.mode === 'dedicated'
+                              ? ` · ${c.channel.handle.trim() || c.channel.platform}`
+                              : ''}
                           </div>
                         </div>
                       </button>
@@ -674,6 +683,87 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                   ))}
                 </select>
               </label>
+            </div>
+
+            {/* Dedicated / Global Channel Badge (swaying logo + readable handle) */}
+            <div className="space-y-2 p-2.5 rounded-lg bg-black/35 border border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Globe className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Channel Assignment</span>
+                </div>
+                <div className="flex rounded-md overflow-hidden border border-white/15">
+                  {(['global', 'dedicated'] as const).map((mode) => {
+                    const active = (activeCharacter.channel?.mode ?? 'global') === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => props.onUpdateChannel({ mode })}
+                        className={`px-2 py-1 text-[10px] font-semibold capitalize cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {(activeCharacter.channel?.mode ?? 'global') === 'dedicated'
+                  ? 'Shows a live swaying platform logo + handle and automatically receives that platform’s chats & welcomes.'
+                  : 'Global character — responds across all channels with no floating channel logo.'}
+              </p>
+
+              {(activeCharacter.channel?.mode ?? 'global') === 'dedicated' && (
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-1 text-[10px] text-slate-300">
+                      <span>Platform</span>
+                      <select
+                        value={activeCharacter.channel?.platform ?? 'youtube'}
+                        onChange={(e) =>
+                          props.onUpdateChannel({ platform: e.target.value as StreamPlatform })
+                        }
+                        className="w-full rounded bg-black/55 border border-white/15 px-2 py-1 text-[11px] text-white outline-none focus:border-amber-400"
+                      >
+                        {STREAM_PLATFORMS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-[10px] text-slate-300">
+                      <span>Badge Position</span>
+                      <select
+                        value={activeCharacter.channel?.placement ?? 'above'}
+                        onChange={(e) =>
+                          props.onUpdateChannel({ placement: e.target.value as BadgePlacement })
+                        }
+                        className="w-full rounded bg-black/55 border border-white/15 px-2 py-1 text-[11px] text-white outline-none focus:border-amber-400"
+                      >
+                        <option value="above">Over Head</option>
+                        <option value="side">Beside Character</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="block space-y-1 text-[10px] text-slate-300">
+                    <span>Channel Handle (shown below logo)</span>
+                    <input
+                      type="text"
+                      maxLength={24}
+                      value={activeCharacter.channel?.handle ?? ''}
+                      onChange={(e) => props.onUpdateChannel({ handle: e.target.value })}
+                      placeholder="@MyChannelName"
+                      className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-amber-400"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Species Selector: Human / Animal / Fruit */}

@@ -1188,6 +1188,91 @@ async function startServer() {
     }
   });
 
+  // --- Real-time OBS Browser Source Live Sync Hub (SSE) ---
+  // OBS Studio runs an isolated CEF browser with its own localStorage/memory,
+  // so pushing state & events through Express keeps ?obs=1 100% live in sync.
+  const obsClients = new Set<express.Response>();
+  let obsLatestState: Record<string, unknown> | null = null;
+
+  const broadcastObsPayload = (event: { type: string; payload: unknown }) => {
+    const serialized = `data: ${JSON.stringify(event)}\n\n`;
+    for (const client of obsClients) {
+      if (client.writableEnded) {
+        obsClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(serialized);
+      } catch {
+        obsClients.delete(client);
+      }
+    }
+  };
+
+  app.get('/api/obs-sync/events', (_req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    obsClients.add(res);
+    // Push the latest live stage snapshot immediately on connect.
+    if (obsLatestState) {
+      res.write(`data: ${JSON.stringify({ type: 'state', payload: obsLatestState })}\n\n`);
+    } else {
+      res.write(`data: ${JSON.stringify({ type: 'hello', payload: { clients: obsClients.size } })}\n\n`);
+    }
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded) {
+        clearInterval(heartbeat);
+        obsClients.delete(res);
+        return;
+      }
+      res.write(': ping\n\n');
+    }, 15000);
+
+    res.on('close', () => {
+      clearInterval(heartbeat);
+      obsClients.delete(res);
+    });
+  });
+
+  app.post('/api/obs-sync/state', (req, res) => {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid state snapshot payload.' });
+      return;
+    }
+    obsLatestState = body as Record<string, unknown>;
+    broadcastObsPayload({ type: 'state', payload: obsLatestState });
+    res.json({ ok: true, clients: obsClients.size });
+  });
+
+  const ALLOWED_OBS_EVENTS = new Set([
+    'action',
+    'emote',
+    'callout',
+    'resetPositions',
+    'transforms',
+    'speaking',
+  ]);
+
+  app.post('/api/obs-sync/event', (req, res) => {
+    const body = req.body as { type?: unknown; payload?: unknown } | undefined;
+    const type = typeof body?.type === 'string' ? body.type : '';
+    if (!ALLOWED_OBS_EVENTS.has(type)) {
+      res.status(400).json({ error: 'Invalid OBS sync event type.' });
+      return;
+    }
+    if (type === 'transforms' && obsLatestState && body?.payload && typeof body.payload === 'object') {
+      obsLatestState = { ...obsLatestState, transforms: body.payload };
+    }
+    broadcastObsPayload({ type, payload: body?.payload ?? null });
+    res.json({ ok: true, clients: obsClients.size });
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

@@ -3,10 +3,13 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type {
+  BadgePlacement,
+  CalloutKind,
   CameraPreset,
   EmoteType,
   ExpressionAction,
   StageTheme,
+  StreamPlatform,
   VTuberCharacter,
 } from '../types/vtuber';
 import {
@@ -16,14 +19,34 @@ import {
   type AvatarRig,
 } from './avatarBuilder';
 import { buildStageEnvironment, type StageEnvironmentHandle } from './stageEnvironment';
-import { createEmoteTexture } from './textures';
+import {
+  createCalloutTexture,
+  createChannelBadgeTexture,
+  createEmoteTexture,
+} from './textures';
+
+export interface CharacterTransformSnapshot {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
 
 export interface StageViewportHandle {
   getCanvas: () => HTMLCanvasElement | null;
   captureSnapshot: () => string | null;
   triggerAction: (characterId: string, action: ExpressionAction) => void;
   spawnEmotes: (characterId: string, emote: EmoteType, count?: number) => void;
+  spawnCallout: (
+    characterId: string,
+    author: string,
+    text: string,
+    kind: CalloutKind,
+    platform?: StreamPlatform
+  ) => void;
   resetPositions: () => void;
+  getTransforms: () => Record<string, CharacterTransformSnapshot>;
+  applyRemoteTransforms: (transforms: Record<string, CharacterTransformSnapshot>) => void;
 }
 
 interface StageViewportProps {
@@ -48,6 +71,26 @@ interface FloatingEmote {
   swayAmp: number;
   swayFreq: number;
   phase: number;
+}
+
+interface FloatingCallout {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  age: number;
+  life: number;
+  baseX: number;
+  baseZ: number;
+  speedY: number;
+  swayAmp: number;
+  swayFreq: number;
+  phase: number;
+}
+
+interface ChannelBadgeEntry {
+  sprite: THREE.Sprite;
+  texture: THREE.CanvasTexture;
+  hash: string;
+  placement: BadgePlacement;
 }
 
 // Pre-allocated math helpers outside the render loop (zero GC)
@@ -106,7 +149,10 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
     const rigsRef = useRef<Map<string, AvatarRig>>(new Map());
     const stageEnvRef = useRef<StageEnvironmentHandle | null>(null);
     const emotesRef = useRef<FloatingEmote[]>([]);
+    const calloutsRef = useRef<FloatingCallout[]>([]);
+    const channelBadgesRef = useRef<Map<string, ChannelBadgeEntry>>(new Map());
     const emoteTexturesRef = useRef<Map<EmoteType, THREE.CanvasTexture>>(new Map());
+    const remoteTargetsRef = useRef<Record<string, CharacterTransformSnapshot>>({});
     const camTransitioningRef = useRef(false);
     const prevPresetRef = useRef(cameraPreset);
 
@@ -172,6 +218,58 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           });
         }
       },
+      spawnCallout: (
+        characterId: string,
+        author: string,
+        text: string,
+        kind: CalloutKind,
+        platform?: StreamPlatform
+      ) => {
+        const scene = sceneRef.current;
+        if (!scene) return;
+        const cleanText = text.trim();
+        if (!cleanText) return;
+        const rig = rigsRef.current.get(characterId);
+        const cx = rig ? rig.root.position.x : 0;
+        const cz = rig ? rig.root.position.z : 0;
+        const startY = rig ? 1.55 * rig.baseScale : 1.55;
+
+        // Keep at most 6 simultaneous flowing callouts so the screen stays crisp
+        if (calloutsRef.current.length >= 6) {
+          const oldest = calloutsRef.current.shift()!;
+          scene.remove(oldest.sprite);
+          oldest.sprite.material.dispose();
+          oldest.texture.dispose();
+        }
+
+        const texture = createCalloutTexture(author, cleanText, kind, platform);
+        const mat = new THREE.SpriteMaterial({
+          map: texture,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        });
+        const sprite = new THREE.Sprite(mat);
+        const sideOffset = (Math.random() - 0.5) * 0.65;
+        const bx = cx + sideOffset;
+        const bz = cz + 0.32;
+        sprite.position.set(bx, startY, bz);
+        sprite.scale.set(0.01, 0.01, 1);
+        scene.add(sprite);
+
+        calloutsRef.current.push({
+          sprite,
+          texture,
+          age: 0,
+          life: 4.4,
+          baseX: bx,
+          baseZ: bz,
+          speedY: 0.34,
+          swayAmp: 0.08,
+          swayFreq: 1.8,
+          phase: Math.random() * Math.PI * 2,
+        });
+      },
       resetPositions: () => {
         const list = charactersRef.current.filter((c) => c.onStage);
         list.forEach((c, idx) => {
@@ -183,7 +281,23 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           rig.vel.set(0, 0, 0);
           rig.posY = 0;
           rig.velY = 0;
+          remoteTargetsRef.current[c.id] = { x: spread, y: 0, z: 0, yaw: 0 };
         });
+      },
+      getTransforms: () => {
+        const out: Record<string, CharacterTransformSnapshot> = {};
+        for (const [id, rig] of rigsRef.current.entries()) {
+          out[id] = {
+            x: Number(rig.root.position.x.toFixed(3)),
+            y: Number(rig.posY.toFixed(3)),
+            z: Number(rig.root.position.z.toFixed(3)),
+            yaw: Number(rig.root.rotation.y.toFixed(3)),
+          };
+        }
+        return out;
+      },
+      applyRemoteTransforms: (transforms: Record<string, CharacterTransformSnapshot>) => {
+        remoteTargetsRef.current = { ...transforms };
       },
     }));
 
@@ -329,6 +443,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
 
       const syncCharacters = (chars: VTuberCharacter[]) => {
         const rigs = rigsRef.current;
+        const badges = channelBadgesRef.current;
         const stageChars = chars.filter((c) => c.onStage);
         const stageIds = new Set(stageChars.map((c) => c.id));
 
@@ -337,24 +452,65 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             scene.remove(rig.root);
             disposeAvatarRig(rig);
             rigs.delete(id);
+            const oldBadge = badges.get(id);
+            if (oldBadge) {
+              scene.remove(oldBadge.sprite);
+              oldBadge.sprite.material.dispose();
+              oldBadge.texture.dispose();
+              badges.delete(id);
+            }
           }
         }
 
         for (const c of stageChars) {
           const h = hashAppearance(c.appearance);
           const existing = rigs.get(c.id);
-          if (existing && existing.appearanceHash === h) continue;
-          const prevPos = existing ? existing.root.position.clone() : new THREE.Vector3(c.position.x, 0, c.position.z);
-          const prevYaw = existing ? existing.root.rotation.y : c.facingYaw;
-          if (existing) {
-            scene.remove(existing.root);
-            disposeAvatarRig(existing);
+          if (!existing || existing.appearanceHash !== h) {
+            const prevPos = existing ? existing.root.position.clone() : new THREE.Vector3(c.position.x, 0, c.position.z);
+            const prevYaw = existing ? existing.root.rotation.y : c.facingYaw;
+            if (existing) {
+              scene.remove(existing.root);
+              disposeAvatarRig(existing);
+            }
+            const rig = buildAvatarRig(c, maxAniso);
+            rig.root.position.copy(prevPos);
+            rig.root.rotation.y = prevYaw;
+            rigs.set(c.id, rig);
+            scene.add(rig.root);
           }
-          const rig = buildAvatarRig(c, maxAniso);
-          rig.root.position.copy(prevPos);
-          rig.root.rotation.y = prevYaw;
-          rigs.set(c.id, rig);
-          scene.add(rig.root);
+
+          // Sync swaying Dedicated Channel Badge (platform logo + readable handle)
+          const ch = c.channel;
+          if (ch && ch.mode === 'dedicated') {
+            const placement: BadgePlacement = ch.placement === 'side' ? 'side' : 'above';
+            const badgeHash = `${ch.platform}|${ch.handle.trim()}|${placement}`;
+            const curBadge = badges.get(c.id);
+            if (!curBadge || curBadge.hash !== badgeHash) {
+              if (curBadge) {
+                scene.remove(curBadge.sprite);
+                curBadge.sprite.material.dispose();
+                curBadge.texture.dispose();
+              }
+              const texture = createChannelBadgeTexture(ch.platform, ch.handle);
+              const mat = new THREE.SpriteMaterial({
+                map: texture,
+                transparent: true,
+                depthWrite: false,
+              });
+              const sprite = new THREE.Sprite(mat);
+              sprite.scale.set(0.92, 0.49, 1);
+              scene.add(sprite);
+              badges.set(c.id, { sprite, texture, hash: badgeHash, placement });
+            }
+          } else {
+            const oldBadge = badges.get(c.id);
+            if (oldBadge) {
+              scene.remove(oldBadge.sprite);
+              oldBadge.sprite.material.dispose();
+              oldBadge.texture.dispose();
+              badges.delete(c.id);
+            }
+          }
         }
       };
 
@@ -367,6 +523,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
 
       const pressedKeys = new Set<string>();
       const onKeyDown = (e: KeyboardEvent) => {
+        if (!controlsEnabledRef.current) return;
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
           return;
@@ -535,18 +692,34 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             themeRef.current !== 'green' &&
             themeRef.current !== 'blue';
 
-          if (!isActive) {
-            rig.vel.x = THREE.MathUtils.damp(rig.vel.x, 0, 6.5, dt);
-            rig.vel.z = THREE.MathUtils.damp(rig.vel.z, 0, 6.5, dt);
-          }
-          rig.root.position.x = THREE.MathUtils.clamp(rig.root.position.x + rig.vel.x * dt, -STAGE_BOUNDS.x, STAGE_BOUNDS.x);
-          rig.root.position.z = THREE.MathUtils.clamp(rig.root.position.z + rig.vel.z * dt, STAGE_BOUNDS.zMin, STAGE_BOUNDS.zMax);
+          if (!controlsEnabledRef.current) {
+            // OBS Browser Source read-only mirror: smoothly track live remote positions from the control app
+            const remote = remoteTargetsRef.current[rig.id];
+            if (remote) {
+              rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, remote.x, 10, dt);
+              rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, remote.z, 10, dt);
+              rig.posY = THREE.MathUtils.damp(rig.posY, remote.y, 12, dt);
+              let dyaw = remote.yaw - rig.root.rotation.y;
+              while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+              while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+              rig.root.rotation.y += dyaw * Math.min(1, dt * 10);
+              rig.vel.set(0, 0, 0);
+              rig.velY = 0;
+            }
+          } else {
+            if (!isActive) {
+              rig.vel.x = THREE.MathUtils.damp(rig.vel.x, 0, 6.5, dt);
+              rig.vel.z = THREE.MathUtils.damp(rig.vel.z, 0, 6.5, dt);
+            }
+            rig.root.position.x = THREE.MathUtils.clamp(rig.root.position.x + rig.vel.x * dt, -STAGE_BOUNDS.x, STAGE_BOUNDS.x);
+            rig.root.position.z = THREE.MathUtils.clamp(rig.root.position.z + rig.vel.z * dt, STAGE_BOUNDS.zMin, STAGE_BOUNDS.zMax);
 
-          rig.velY += GRAVITY * dt;
-          rig.posY += rig.velY * dt;
-          if (rig.posY <= 0) {
-            rig.posY = 0;
-            rig.velY = 0;
+            rig.velY += GRAVITY * dt;
+            rig.posY += rig.velY * dt;
+            if (rig.posY <= 0) {
+              rig.posY = 0;
+              rig.velY = 0;
+            }
           }
 
           const moveSpeed = Math.hypot(rig.vel.x, rig.vel.z);
@@ -854,6 +1027,51 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           em.sprite.material.opacity = prog > 0.65 ? Math.max(0, 1 - (prog - 0.65) / 0.35) : 1;
         }
 
+        // Update swaying Dedicated Channel Badges (platform logo + readable handle)
+        for (const [id, entry] of channelBadgesRef.current.entries()) {
+          const rig = rigsRef.current.get(id);
+          if (!rig) continue;
+          const s = rig.baseScale;
+          const swayPhase = t * 1.9 + id.charCodeAt(0) * 0.3;
+          const swayX = Math.sin(swayPhase) * 0.055;
+          const bobY = Math.sin(swayPhase * 1.6) * 0.04;
+          const tiltZ = Math.sin(swayPhase) * 0.065;
+          if (entry.placement === 'side') {
+            entry.sprite.position.set(
+              rig.root.position.x + 0.86 * s + swayX,
+              rig.posY + 1.56 * s + bobY,
+              rig.root.position.z + 0.16
+            );
+          } else {
+            entry.sprite.position.set(
+              rig.root.position.x + swayX,
+              rig.posY + 2.34 * s + bobY,
+              rig.root.position.z + 0.1
+            );
+          }
+          entry.sprite.material.rotation = tiltZ;
+        }
+
+        // Update translucent flowing callout notes (chats & welcomes)
+        const activeCallouts = calloutsRef.current;
+        for (let ci = activeCallouts.length - 1; ci >= 0; ci--) {
+          const co = activeCallouts[ci];
+          co.age += dt;
+          if (co.age >= co.life) {
+            scene.remove(co.sprite);
+            co.sprite.material.dispose();
+            co.texture.dispose();
+            activeCallouts.splice(ci, 1);
+            continue;
+          }
+          const prog = co.age / co.life;
+          co.sprite.position.y += co.speedY * dt;
+          co.sprite.position.x = co.baseX + Math.sin(co.age * co.swayFreq + co.phase) * co.swayAmp;
+          const pop = prog < 0.1 ? prog / 0.1 : prog > 0.8 ? 1 - (prog - 0.8) / 0.2 : 1;
+          co.sprite.scale.set(1.48 * Math.max(0.01, pop), 0.46 * Math.max(0.01, pop), 1);
+          co.sprite.material.opacity = prog < 0.12 ? prog / 0.12 : prog > 0.72 ? Math.max(0, 1 - (prog - 0.72) / 0.28) : 1;
+        }
+
         // Update stage physics props
         const stageEnv = stageEnvRef.current;
         if (stageEnv) {
@@ -929,6 +1147,18 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           tex.dispose();
         }
         emoteTexturesRef.current.clear();
+        for (const co of calloutsRef.current) {
+          scene.remove(co.sprite);
+          co.sprite.material.dispose();
+          co.texture.dispose();
+        }
+        calloutsRef.current.length = 0;
+        for (const b of channelBadgesRef.current.values()) {
+          scene.remove(b.sprite);
+          b.sprite.material.dispose();
+          b.texture.dispose();
+        }
+        channelBadgesRef.current.clear();
         if (stageEnvRef.current) {
           stageEnvRef.current.dispose();
           stageEnvRef.current = null;

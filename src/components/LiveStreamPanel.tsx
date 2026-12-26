@@ -79,6 +79,8 @@ interface LiveStreamPanelProps {
   onTriggerCta: (emote: EmoteType, viewerName?: string, platform?: StreamPlatform) => void;
   welcomeEnabled: boolean;
   onToggleWelcomeEnabled: () => void;
+  calloutsEnabled: boolean;
+  onToggleCalloutsEnabled: () => void;
   // Priority Queue
   priorityMode: SpeechPriorityMode;
   onChangePriorityMode: (mode: SpeechPriorityMode) => void;
@@ -739,14 +741,26 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
           <div className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold text-white">Welcome Likes & Subscribers</div>
-              <button
-                onClick={props.onToggleWelcomeEnabled}
-                className={`px-2.5 py-1 rounded-md text-[10px] font-semibold cursor-pointer ${
-                  props.welcomeEnabled ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'
-                }`}
-              >
-                Welcome: {props.welcomeEnabled ? 'ON' : 'OFF'}
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={props.onToggleCalloutsEnabled}
+                  title="Show transparent chat & welcome notes floating up like emotes (also in OBS)"
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer ${
+                    props.calloutsEnabled ? 'bg-sky-500 text-slate-950' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Callouts: {props.calloutsEnabled ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  onClick={props.onToggleWelcomeEnabled}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold cursor-pointer ${
+                    props.welcomeEnabled ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  Welcome: {props.welcomeEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
             </div>
             <p className="text-[11px] text-slate-400 leading-snug">
               Enter the viewer’s name and platform—{character.name} welcomes them aloud with the platform name and flows glowing 3D emotes!
@@ -1016,6 +1030,18 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                 Say name
               </label>
             </div>
+            <button
+              type="button"
+              onClick={props.onToggleCalloutsEnabled}
+              className={`w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                props.calloutsEnabled
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200 hover:bg-sky-500/30'
+                  : 'bg-white/[0.04] border-white/15 text-slate-400 hover:bg-white/10'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Flowing Transparent Callouts (App & OBS): {props.calloutsEnabled ? 'ON' : 'OFF'}
+            </button>
 
             <div className="space-y-1.5">
               <div className="flex justify-between text-[11px]">

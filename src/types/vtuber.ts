@@ -145,6 +145,27 @@ export type VoiceAgeGroup = 'child' | 'teen' | 'youngAdult' | 'adult' | 'senior'
 
 export type StreamPlatform = 'youtube' | 'twitch' | 'kick' | 'facebook' | 'instagram' | 'live';
 
+export type ChannelScope = 'global' | 'dedicated';
+
+export type BadgePlacement = 'above' | 'side';
+
+export interface CharacterChannelBinding {
+  mode: ChannelScope;
+  platform: StreamPlatform;
+  handle: string;
+  placement: BadgePlacement;
+}
+
+export type CalloutKind =
+  | 'chat'
+  | 'welcome'
+  | 'like'
+  | 'subscribe'
+  | 'follow'
+  | 'cheer'
+  | 'heart'
+  | 'reply';
+
 export type LiveBroadcastTarget = 'youtube' | 'twitch' | 'kick' | 'obs' | 'custom';
 
 export type SpeechPriorityMode = 'engage' | 'mic' | 'story' | 'chat';
@@ -240,6 +261,7 @@ export interface VTuberCharacter {
   appearance: CharacterAppearance;
   mood: MoodState;
   voice: VoiceConfig;
+  channel?: CharacterChannelBinding;
   greeting: string;
 }
 

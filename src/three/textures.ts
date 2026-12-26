@@ -495,3 +495,310 @@ export function createEmoteTexture(emote: EmoteType): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+const PLATFORM_BADGE_META: Record<
+  import('../types/vtuber').StreamPlatform,
+  { color: string; accent: string; label: string }
+> = {
+  youtube: { color: '#ff0000', accent: '#fca5a5', label: 'YouTube' },
+  twitch: { color: '#9146ff', accent: '#d8b4fe', label: 'Twitch' },
+  kick: { color: '#53fc18', accent: '#bbf7d0', label: 'Kick' },
+  facebook: { color: '#1877f2', accent: '#93c5fd', label: 'Facebook' },
+  instagram: { color: '#e1306c', accent: '#f9a8d4', label: 'Instagram' },
+  live: { color: '#f59e0b', accent: '#fde68a', label: 'LIVE' },
+};
+
+function drawPlatformLogo(
+  ctx: CanvasRenderingContext2D,
+  platform: import('../types/vtuber').StreamPlatform,
+  cx: number,
+  cy: number,
+  r: number
+) {
+  ctx.save();
+  if (platform === 'youtube') {
+    // Classic rounded red rectangle with crisp white play triangle
+    drawRoundedRect(ctx, cx - r * 1.15, cy - r * 0.78, r * 2.3, r * 1.56, r * 0.42);
+    ctx.fillStyle = '#ff0000';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.28, cy - r * 0.42);
+    ctx.lineTo(cx + r * 0.46, cy);
+    ctx.lineTo(cx - r * 0.28, cy + r * 0.42);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  } else if (platform === 'twitch') {
+    drawRoundedRect(ctx, cx - r * 0.9, cy - r * 0.9, r * 1.8, r * 1.55, r * 0.3);
+    ctx.fillStyle = '#9146ff';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.stroke();
+    // Inner speech tail + twin eyes
+    ctx.fillStyle = '#ffffff';
+    drawRoundedRect(ctx, cx - r * 0.56, cy - r * 0.62, r * 1.12, r * 0.92, r * 0.14);
+    ctx.fill();
+    ctx.fillStyle = '#9146ff';
+    ctx.fillRect(cx - r * 0.24, cy - r * 0.36, r * 0.17, r * 0.36);
+    ctx.fillRect(cx + r * 0.12, cy - r * 0.36, r * 0.17, r * 0.36);
+  } else if (platform === 'kick') {
+    drawRoundedRect(ctx, cx - r * 0.92, cy - r * 0.92, r * 1.84, r * 1.84, r * 0.34);
+    ctx.fillStyle = '#0b0e0f';
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#53fc18';
+    ctx.stroke();
+    ctx.fillStyle = '#53fc18';
+    ctx.font = `900 ${Math.round(r * 1.25)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('K', cx, cy + 3);
+  } else if (platform === 'facebook') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.95, 0, Math.PI * 2);
+    ctx.fillStyle = '#1877f2';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(r * 1.35)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('f', cx + 2, cy + 5);
+  } else if (platform === 'instagram') {
+    const grad = ctx.createLinearGradient(cx - r, cy + r, cx + r, cy - r);
+    grad.addColorStop(0, '#feda75');
+    grad.addColorStop(0.35, '#fa7e1e');
+    grad.addColorStop(0.65, '#d62976');
+    grad.addColorStop(1, '#4f5bd5');
+    drawRoundedRect(ctx, cx - r * 0.92, cy - r * 0.92, r * 1.84, r * 1.84, r * 0.48);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.44, 0, Math.PI * 2);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx + r * 0.48, cy - r * 0.46, r * 0.12, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  } else {
+    drawRoundedRect(ctx, cx - r * 1.05, cy - r * 0.68, r * 2.1, r * 1.36, r * 0.4);
+    ctx.fillStyle = '#ef4444';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fef08a';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(r * 0.62)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('LIVE', cx, cy + 2);
+  }
+  ctx.restore();
+}
+
+/**
+ * Floating swaying channel badge texture: platform logo on top + readable handle pill below.
+ */
+export function createChannelBadgeTexture(
+  platform: import('../types/vtuber').StreamPlatform,
+  handle: string
+): THREE.CanvasTexture {
+  const width = 512;
+  const height = 272;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  const meta = PLATFORM_BADGE_META[platform] ?? PLATFORM_BADGE_META.live;
+  const cleanHandle = (handle.trim() || meta.label).slice(0, 24);
+
+  ctx.clearRect(0, 0, width, height);
+
+  // Soft radial glow behind the logo
+  const glow = ctx.createRadialGradient(width / 2, 96, 12, width / 2, 96, 110);
+  glow.addColorStop(0, `${meta.color}55`);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  // Vector platform logo
+  drawPlatformLogo(ctx, platform, width / 2, 92, 54);
+
+  // Readable handle plate directly below logo
+  ctx.font = '800 40px "Plus Jakarta Sans", sans-serif';
+  const textWidth = ctx.measureText(cleanHandle).width;
+  const pillW = Math.min(width - 28, Math.max(180, textWidth + 56));
+  const pillH = 66;
+  const pillX = (width - pillW) / 2;
+  const pillY = 176;
+
+  ctx.save();
+  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 33);
+  ctx.fillStyle = 'rgba(10, 14, 24, 0.80)';
+  ctx.shadowColor = meta.color;
+  ctx.shadowBlur = 14;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = meta.accent;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cleanHandle, width / 2, pillY + pillH / 2 + 1, pillW - 36);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Translucent glass callout bubble that floats upward like emotes (for live chats & welcome notes).
+ */
+export function createCalloutTexture(
+  author: string,
+  text: string,
+  kind: import('../types/vtuber').CalloutKind,
+  platform?: import('../types/vtuber').StreamPlatform
+): THREE.CanvasTexture {
+  const width = 560;
+  const height = 172;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, width, height);
+
+  const borderColors: Record<import('../types/vtuber').CalloutKind, string> = {
+    chat: '#38bdf8',
+    welcome: '#facc15',
+    like: '#38bdf8',
+    subscribe: '#f87171',
+    follow: '#c084fc',
+    cheer: '#facc15',
+    heart: '#f472b6',
+    reply: '#34d399',
+  };
+  const platColor = platform ? PLATFORM_BADGE_META[platform]?.color : undefined;
+  const edge = kind === 'chat' && platColor ? platColor : borderColors[kind] ?? '#38bdf8';
+
+  // Translucent dark frosted pill so it floats cleanly over transparent OBS scenes
+  const padX = 16;
+  const padY = 18;
+  const boxW = width - padX * 2;
+  const boxH = height - padY * 2;
+
+  ctx.save();
+  drawRoundedRect(ctx, padX, padY, boxW, boxH, 32);
+  ctx.fillStyle = 'rgba(11, 16, 28, 0.62)';
+  ctx.shadowColor = edge;
+  ctx.shadowBlur = 16;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = edge;
+  ctx.stroke();
+  ctx.restore();
+
+  // Accent side bar
+  ctx.save();
+  drawRoundedRect(ctx, padX + 12, padY + 20, 8, boxH - 40, 4);
+  ctx.fillStyle = edge;
+  ctx.fill();
+  ctx.restore();
+
+  // Tag icon / header line
+  const icon =
+    kind === 'subscribe'
+      ? '🔔 '
+      : kind === 'like'
+        ? '👍 '
+        : kind === 'follow'
+          ? '➕ '
+          : kind === 'cheer'
+            ? '✨ '
+            : kind === 'heart'
+              ? '❤️ '
+              : kind === 'welcome'
+                ? '🎉 '
+                : kind === 'reply'
+                  ? '💬 '
+                  : '';
+
+  const safeAuthor = (author.trim() || 'Viewer').slice(0, 26);
+  const tagText = platform ? `${icon}${safeAuthor} · ${PLATFORM_BADGE_META[platform].label}` : `${icon}${safeAuthor}`;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = edge === '#53fc18' ? '#86efac' : '#fde68a';
+  ctx.fillText(tagText, padX + 34, padY + 18, boxW - 56);
+
+  // Wrap message text up to 2 crisp lines
+  ctx.font = '600 27px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = '#f8fafc';
+  const words = text.trim().replace(/\s+/g, ' ').split(' ');
+  const lines: string[] = [];
+  let current = '';
+  const maxLineW = boxW - 58;
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (ctx.measureText(candidate).width <= maxLineW) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = w;
+      if (lines.length === 1) break;
+    }
+  }
+  if (current && lines.length < 2) {
+    lines.push(current);
+  }
+  if (lines.length === 2 && words.join(' ').length > lines.join(' ').length) {
+    lines[1] = `${lines[1].slice(0, 32).trimEnd()}…`;
+  }
+
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, padX + 34, padY + 56 + idx * 34, maxLineW);
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

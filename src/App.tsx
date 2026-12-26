@@ -9,8 +9,10 @@ import {
 } from 'lucide-react';
 import type {
   BodyProportions,
+  CalloutKind,
   CameraPreset,
   CharacterAppearance,
+  CharacterChannelBinding,
   ChatMessage,
   EmoteType,
   ExpressionAction,
@@ -60,6 +62,7 @@ import { getCharacterToggleHotkey, matchesHotkey } from './utils/hotkeys';
 
 const STORAGE_KEY_CHARS = 'kairo_stage_characters_v3';
 const STORAGE_KEY_THEME = 'kairo_stage_theme_v1';
+const STORAGE_KEY_CALLOUTS = 'kairo_stage_callouts_v1';
 
 function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberCharacter {
   const fallback = DEFAULT_CHARACTERS[idx % DEFAULT_CHARACTERS.length];
@@ -124,6 +127,16 @@ function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberC
         ...(rawVoice.modulation ?? {}),
       },
     },
+    channel: {
+      mode: raw.channel?.mode === 'dedicated' ? 'dedicated' : 'global',
+      platform: (['youtube', 'twitch', 'kick', 'facebook', 'instagram', 'live'] as StreamPlatform[]).includes(
+        raw.channel?.platform as StreamPlatform
+      )
+        ? (raw.channel?.platform as StreamPlatform)
+        : 'youtube',
+      handle: typeof raw.channel?.handle === 'string' ? raw.channel.handle.slice(0, 28) : '',
+      placement: raw.channel?.placement === 'side' ? 'side' : 'above',
+    },
     toggleHotkey: typeof raw.toggleHotkey === 'string' ? raw.toggleHotkey : undefined,
   };
 }
@@ -142,15 +155,17 @@ function loadInitialCharacters(): VTuberCharacter[] {
   return DEFAULT_CHARACTERS;
 }
 
-function getObsParams(): { isObsMode: boolean; initialBg: StageTheme | null } {
-  if (typeof window === 'undefined') return { isObsMode: false, initialBg: null };
+function getObsParams(): { isObsMode: boolean; explicitBg: boolean; initialBg: StageTheme | null } {
+  if (typeof window === 'undefined') return { isObsMode: false, explicitBg: false, initialBg: null };
   const params = new URLSearchParams(window.location.search);
   const isObsMode = params.get('obs') === '1' || params.get('obs') === 'true';
   const bg = params.get('bg') as StageTheme | null;
   const valid: StageTheme[] = ['studio', 'rooftop', 'courtyard', 'green', 'blue', 'transparent'];
+  const explicitBg = Boolean(bg && valid.includes(bg));
   return {
     isObsMode,
-    initialBg: bg && valid.includes(bg) ? bg : isObsMode ? 'transparent' : null,
+    explicitBg,
+    initialBg: explicitBg ? bg : isObsMode ? 'transparent' : null,
   };
 }
 
@@ -229,6 +244,17 @@ export default function App() {
   const [autoReadChat, setAutoReadChat] = useState(false);
   const [readAuthorName, setReadAuthorName] = useState(true);
   const [welcomeEnabled, setWelcomeEnabled] = useState(true);
+  const [calloutsEnabled, setCalloutsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_CALLOUTS);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const calloutsEnabledRef = useRef(calloutsEnabled);
+  calloutsEnabledRef.current = calloutsEnabled;
 
   // Priority Speech Queue (Subs/Likes, Mic Reply, Story, Chat)
   const [priorityMode, setPriorityMode] = useState<SpeechPriorityMode>('engage');
@@ -294,14 +320,15 @@ export default function App() {
     return `${window.location.origin}/?obs=1&bg=transparent`;
   }, []);
 
-  // Persist characters & theme locally
+  // Persist characters, theme & callouts locally (never overwrite from OBS mirror!)
   useEffect(() => {
+    if (obsParams.isObsMode) return;
     try {
       localStorage.setItem(STORAGE_KEY_CHARS, JSON.stringify(characters));
     } catch {
       // ignore storage quota errors
     }
-  }, [characters]);
+  }, [characters, obsParams.isObsMode]);
 
   useEffect(() => {
     if (obsParams.isObsMode) return;
@@ -311,6 +338,152 @@ export default function App() {
       // ignore
     }
   }, [stageTheme, obsParams.isObsMode]);
+
+  useEffect(() => {
+    if (obsParams.isObsMode) return;
+    try {
+      localStorage.setItem(STORAGE_KEY_CALLOUTS, calloutsEnabled ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [calloutsEnabled, obsParams.isObsMode]);
+
+  const emitObsEvent = useCallback(
+    (type: string, payload: unknown) => {
+      if (obsParams.isObsMode) return;
+      void fetch('/api/obs-sync/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, payload }),
+      }).catch(() => undefined);
+    },
+    [obsParams.isObsMode]
+  );
+
+  // Control window -> Server SSE Hub: push live state snapshot so OBS Browser Source stays 100% live!
+  useEffect(() => {
+    if (obsParams.isObsMode) return;
+    const timer = window.setTimeout(() => {
+      const transforms = stageRef.current?.getTransforms() ?? {};
+      void fetch('/api/obs-sync/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          characters,
+          activeCharacterId,
+          cameraPreset,
+          stageTheme,
+          calloutsEnabled,
+          transforms,
+        }),
+      }).catch(() => undefined);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [characters, activeCharacterId, cameraPreset, stageTheme, calloutsEnabled, obsParams.isObsMode]);
+
+  // Control window -> OBS live WASD movement & lip-sync pulse streaming (only sends when changed!)
+  useEffect(() => {
+    if (obsParams.isObsMode) return;
+    let lastTransformsJson = '';
+    let lastSpeakingJson = '';
+    const timer = window.setInterval(() => {
+      const transforms = stageRef.current?.getTransforms();
+      if (transforms) {
+        const json = JSON.stringify(transforms);
+        if (json !== lastTransformsJson) {
+          lastTransformsJson = json;
+          emitObsEvent('transforms', transforms);
+        }
+      }
+      const spId = speakingCharIdRef.current;
+      const pulse = spId ? Number(speechPulseRef.current.toFixed(2)) : 0;
+      const spJson = JSON.stringify({ charId: spId, pulse });
+      if (spJson !== lastSpeakingJson) {
+        lastSpeakingJson = spJson;
+        emitObsEvent('speaking', { charId: spId, pulse });
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [obsParams.isObsMode, emitObsEvent]);
+
+  // OBS Browser Source (?obs=1) -> Real-time read-only SSE mirror from control window!
+  useEffect(() => {
+    if (!obsParams.isObsMode) return;
+    const source = new EventSource('/api/obs-sync/events');
+    source.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as {
+          type?: string;
+          payload?: Record<string, unknown> | null;
+        };
+        if (msg.type === 'state' && msg.payload) {
+          const p = msg.payload as {
+            characters?: Partial<VTuberCharacter>[];
+            activeCharacterId?: string;
+            cameraPreset?: CameraPreset;
+            stageTheme?: StageTheme;
+            calloutsEnabled?: boolean;
+            transforms?: Record<string, { x: number; y: number; z: number; yaw: number }>;
+          };
+          if (Array.isArray(p.characters) && p.characters.length > 0) {
+            setCharacters(p.characters.map((c, i) => normalizeCharacter(c, i)));
+          }
+          if (typeof p.activeCharacterId === 'string') {
+            setActiveCharacterId(p.activeCharacterId);
+          }
+          if (p.cameraPreset) {
+            setCameraPreset(p.cameraPreset);
+          }
+          if (!obsParams.explicitBg && p.stageTheme && STAGE_CYCLE_ORDER.includes(p.stageTheme)) {
+            setStageTheme(p.stageTheme);
+          }
+          if (typeof p.calloutsEnabled === 'boolean') {
+            setCalloutsEnabled(p.calloutsEnabled);
+          }
+          if (p.transforms) {
+            stageRef.current?.applyRemoteTransforms(p.transforms);
+          }
+        } else if (msg.type === 'transforms' && msg.payload) {
+          stageRef.current?.applyRemoteTransforms(
+            msg.payload as Record<string, { x: number; y: number; z: number; yaw: number }>
+          );
+        } else if (msg.type === 'action' && msg.payload) {
+          const { charId, action } = msg.payload as { charId?: string; action?: ExpressionAction };
+          if (charId && action) stageRef.current?.triggerAction(charId, action);
+        } else if (msg.type === 'emote' && msg.payload) {
+          const { charId, emote, count } = msg.payload as {
+            charId?: string;
+            emote?: EmoteType;
+            count?: number;
+          };
+          if (charId && emote) stageRef.current?.spawnEmotes(charId, emote, count ?? 9);
+        } else if (msg.type === 'callout' && msg.payload) {
+          const { charId, author, text, kind, platform } = msg.payload as {
+            charId?: string;
+            author?: string;
+            text?: string;
+            kind?: CalloutKind;
+            platform?: StreamPlatform;
+          };
+          if (charId && text && kind) {
+            stageRef.current?.spawnCallout(charId, author ?? 'Viewer', text, kind, platform);
+          }
+        } else if (msg.type === 'resetPositions') {
+          stageRef.current?.resetPositions();
+        } else if (msg.type === 'speaking' && msg.payload) {
+          const { charId, pulse } = msg.payload as { charId?: string | null; pulse?: number };
+          speakingCharIdRef.current = charId ?? null;
+          setSpeakingCharacterId(charId ?? null);
+          speechPulseRef.current = typeof pulse === 'number' ? pulse : 0;
+        }
+      } catch {
+        // ignore malformed SSE chunk
+      }
+    };
+    return () => {
+      source.close();
+    };
+  }, [obsParams.isObsMode, obsParams.explicitBg]);
 
   // Initialize Speech & Voice Modulator engines
   useEffect(() => {
@@ -464,15 +637,50 @@ export default function App() {
     setQueueCount(0);
   }, []);
 
+  const resolveCharacterForPlatform = useCallback((platform?: StreamPlatform | 'local'): string => {
+    if (platform && platform !== 'local') {
+      const dedicated = charactersRef.current.find(
+        (c) => c.onStage && c.channel?.mode === 'dedicated' && c.channel.platform === platform
+      );
+      if (dedicated) return dedicated.id;
+    }
+    return activeCharIdRef.current;
+  }, []);
+
+  const emitCallout = useCallback(
+    (
+      charId: string,
+      author: string,
+      text: string,
+      kind: CalloutKind,
+      platform?: StreamPlatform
+    ) => {
+      if (!calloutsEnabledRef.current) return;
+      stageRef.current?.spawnCallout(charId, author, text, kind, platform);
+      emitObsEvent('callout', { charId, author, text, kind, platform });
+    },
+    [emitObsEvent]
+  );
+
   const pushChatMessage = useCallback(
     (msg: ChatMessage) => {
       setChatMessages((prev) => [msg, ...prev].slice(0, 120));
+      const targetCharId = resolveCharacterForPlatform(msg.platform);
+      const badgePlatform: StreamPlatform | undefined =
+        msg.platform === 'local' ? undefined : msg.platform;
+      emitCallout(
+        targetCharId,
+        msg.author,
+        msg.text,
+        msg.isReply ? 'reply' : 'chat',
+        badgePlatform
+      );
       if (autoReadRef.current && !msg.isReply) {
         const spoken = readAuthorRef.current ? `${msg.author} says: ${msg.text}` : msg.text;
-        speakText(activeCharIdRef.current, spoken, 'chat');
+        speakText(targetCharId, spoken, 'chat');
       }
     },
-    [speakText]
+    [speakText, resolveCharacterForPlatform, emitCallout]
   );
 
   // Story reader: split paragraph into natural sentences and queue under 'story' priority
@@ -817,6 +1025,25 @@ export default function App() {
     );
   }, []);
 
+  const updateActiveChannel = useCallback((patch: Partial<CharacterChannelBinding>) => {
+    setCharacters((prev) =>
+      prev.map((c) =>
+        c.id === activeCharIdRef.current
+          ? {
+              ...c,
+              channel: {
+                mode: c.channel?.mode ?? 'global',
+                platform: c.channel?.platform ?? 'youtube',
+                handle: c.channel?.handle ?? '',
+                placement: c.channel?.placement ?? 'above',
+                ...patch,
+              },
+            }
+          : c
+      )
+    );
+  }, []);
+
   const toggleCharacterVoice = useCallback(
     (id: string) => {
       const target = charactersRef.current.find((c) => c.id === id);
@@ -920,17 +1147,22 @@ export default function App() {
     }
   }, []);
 
-  const triggerAction = useCallback((action: ExpressionAction) => {
-    stageRef.current?.triggerAction(activeCharIdRef.current, action);
-  }, []);
+  const triggerAction = useCallback(
+    (action: ExpressionAction) => {
+      const charId = activeCharIdRef.current;
+      stageRef.current?.triggerAction(charId, action);
+      emitObsEvent('action', { charId, action });
+    },
+    [emitObsEvent]
+  );
 
   /**
-   * Triggers Like / Subscribe / Follow / Cheer / Heart CTA with flowing 3D emotes + spoken shoutout
-   * including viewer name AND streaming platform name!
+   * Triggers Like / Subscribe / Follow / Cheer / Heart CTA with flowing 3D emotes + callout note + spoken shoutout
+   * routed automatically to any character dedicated to that platform!
    */
   const handleTriggerCta = useCallback(
     (emote: EmoteType, viewerName?: string, platform?: StreamPlatform) => {
-      const charId = activeCharIdRef.current;
+      const charId = resolveCharacterForPlatform(platform);
       const cleanName = viewerName?.trim();
       const platNames: Record<StreamPlatform, string> = {
         youtube: 'YouTube',
@@ -948,8 +1180,33 @@ export default function App() {
         cheer: 'cheer',
         heart: 'jump',
       };
+      const count = cleanName ? 12 : 9;
       stageRef.current?.triggerAction(charId, actionMap[emote]);
-      stageRef.current?.spawnEmotes(charId, emote, cleanName ? 12 : 9);
+      stageRef.current?.spawnEmotes(charId, emote, count);
+      emitObsEvent('action', { charId, action: actionMap[emote] });
+      emitObsEvent('emote', { charId, emote, count });
+
+      const calloutAuthor = cleanName || 'Welcome Crew';
+      const calloutText = cleanName
+        ? emote === 'like'
+          ? `Thanks for the like${platPhrase}!`
+          : emote === 'subscribe'
+            ? `Welcome new subscriber${platPhrase}!`
+            : emote === 'follow'
+              ? `Thanks for following${platPhrase}!`
+              : emote === 'heart'
+                ? `Big love${platPhrase}!`
+                : `Big cheers${platPhrase}!`
+        : emote === 'like'
+          ? `Smash that Like button${platPhrase}!`
+          : emote === 'subscribe'
+            ? `Subscribe & ring the bell${platPhrase}!`
+            : emote === 'follow'
+              ? `Drop a follow${platPhrase}!`
+              : emote === 'heart'
+                ? 'Big love to everyone watching live!'
+                : 'Woohoo! Let’s celebrate in chat!';
+      emitCallout(charId, calloutAuthor, calloutText, emote, platform);
 
       if (!welcomeEnabledRef.current && cleanName) {
         return;
@@ -977,7 +1234,7 @@ export default function App() {
 
       speakText(charId, line, 'engage');
     },
-    [speakText]
+    [speakText, resolveCharacterForPlatform, emitObsEvent, emitCallout]
   );
 
   const cycleActiveCharacter = useCallback(() => {
@@ -1526,6 +1783,7 @@ export default function App() {
           onUpdateAppearance={updateActiveAppearance}
           onUpdateProportions={updateActiveProportions}
           onUpdateVoice={updateActiveVoice}
+          onUpdateChannel={updateActiveChannel}
           onSaveVoiceProfile={handleSaveVoiceProfile}
           onSpawnFromKit={handleSpawnFromKit}
           onGenerateWithAI={handleGenerateWithAI}
@@ -1589,12 +1847,17 @@ export default function App() {
           onShowAllCharacters={showAllCharacters}
           cameraPreset={cameraPreset}
           onChangeCameraPreset={setCameraPreset}
-          onResetPositions={() => stageRef.current?.resetPositions()}
+          onResetPositions={() => {
+            stageRef.current?.resetPositions();
+            emitObsEvent('resetPositions', null);
+          }}
           onUpdateMood={updateActiveCharacterMood}
           onTriggerAction={triggerAction}
           onTriggerCta={handleTriggerCta}
           welcomeEnabled={welcomeEnabled}
           onToggleWelcomeEnabled={() => setWelcomeEnabled((v) => !v)}
+          calloutsEnabled={calloutsEnabled}
+          onToggleCalloutsEnabled={() => setCalloutsEnabled((v) => !v)}
           priorityMode={priorityMode}
           onChangePriorityMode={setPriorityMode}
           queueCount={queueCount}
