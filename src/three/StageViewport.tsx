@@ -371,6 +371,9 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
           return;
         }
+        if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) {
+          return;
+        }
         const key = e.key.toLowerCase();
         if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) {
           pressedKeys.add(key);

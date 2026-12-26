@@ -16,6 +16,11 @@ import {
   SlidersHorizontal,
   ShoppingBag,
   Plus,
+  Eye,
+  EyeOff,
+  Keyboard,
+  Download,
+  Server,
 } from 'lucide-react';
 import type {
   BodyProportions,
@@ -24,8 +29,10 @@ import type {
   VoiceAccent,
   VoiceConfig,
   VoiceModPreset,
+  VoicePresetCategory,
   VTuberCharacter,
 } from '../types/vtuber';
+import { formatHotkeyFromEvent, getCharacterToggleHotkey } from '../utils/hotkeys';
 import {
   ANIMAL_KINDS,
   BACK_ACCESSORIES,
@@ -55,6 +62,11 @@ import {
   type StoreCategory,
   type StoreCharacterKit,
 } from '../data/storeCatalog';
+import {
+  LOCAL_TTS_ENGINES,
+  type LocalTtsConfig,
+  type LocalTtsEngine,
+} from '../utils/localTtsConfig';
 
 export interface UploadedMediaPayload {
   kind: 'image' | 'video';
@@ -73,6 +85,8 @@ interface CharacterStudioPanelProps {
   activeCharacter: VTuberCharacter;
   onSelectCharacter: (id: string) => void;
   onToggleOnStage: (id: string) => void;
+  onUpdateCharacterHotkey: (id: string, hotkey: string) => void;
+  onRebindingChange?: (rebinding: boolean) => void;
   onDeleteCharacter: (id: string) => void;
   onUpdateProfile: (patch: Partial<Pick<VTuberCharacter, 'name' | 'role' | 'bio'>>) => void;
   onUpdateAppearance: (patch: Partial<CharacterAppearance>) => void;
@@ -95,6 +109,11 @@ interface CharacterStudioPanelProps {
   onPlayVoiceSample: () => void;
   voiceSavedFlash: boolean;
   voiceStatusNote: string | null;
+  onSaveLineWav: (text: string) => Promise<void>;
+  savingWav: boolean;
+  localTtsConfig: LocalTtsConfig;
+  onUpdateLocalTts: (patch: Partial<LocalTtsConfig>) => void;
+  onTestLocalTts: () => Promise<{ ok: boolean; message: string }>;
 }
 
 function SliderRow({
@@ -192,8 +211,32 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
     VOICE_ACCENTS.find((item) => item.value === (activeCharacter.voice.accent ?? 'en-US'))?.sampleLine ??
       'Yo chat! No way we just pulled off that clutch! Smash like if you saw that play!'
   );
+  const [bindingCharId, setBindingCharId] = useState<string | null>(null);
+  const [presetCategory, setPresetCategory] = useState<'all' | VoicePresetCategory>('justChatting');
+  const [localTtsTesting, setLocalTtsTesting] = useState(false);
+  const [localTtsResult, setLocalTtsResult] = useState<{ ok: boolean; message: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceFileRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    props.onRebindingChange?.(bindingCharId !== null);
+    if (!bindingCharId) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setBindingCharId(null);
+        return;
+      }
+      const next = formatHotkeyFromEvent(e);
+      if (next) {
+        props.onUpdateCharacterHotkey(bindingCharId, next);
+        setBindingCharId(null);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [bindingCharId, props.onUpdateCharacterHotkey, props.onRebindingChange]);
 
   if (!open) return null;
 
@@ -503,12 +546,14 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                 </span>
               </div>
               <div className="space-y-1.5">
-                {props.characters.map((c) => {
+                {props.characters.map((c, idx) => {
                   const isActive = c.id === activeCharacter.id;
+                  const hk = getCharacterToggleHotkey(c, idx);
+                  const isRebinding = bindingCharId === c.id;
                   return (
                     <div
                       key={c.id}
-                      className={`flex items-center justify-between gap-2 p-2 rounded-lg border ${
+                      className={`flex items-center justify-between gap-1.5 p-2 rounded-lg border ${
                         isActive
                           ? 'bg-amber-500/14 border-amber-400/55'
                           : 'bg-white/5 border-white/8 hover:bg-white/10'
@@ -519,7 +564,9 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                         className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <span
-                          className="w-6 h-6 rounded-full shrink-0 border border-white/25"
+                          className={`w-6 h-6 rounded-full shrink-0 border border-white/25 ${
+                            c.onStage ? '' : 'opacity-40'
+                          }`}
                           style={{ backgroundColor: c.appearance.skinTone }}
                         />
                         <div className="min-w-0">
@@ -535,14 +582,29 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                         </div>
                       </button>
                       <button
+                        type="button"
+                        onClick={() => setBindingCharId(isRebinding ? null : c.id)}
+                        title="Click and press any key to set appear/disappear hotkey (Esc cancels)"
+                        className={`flex items-center gap-0.5 px-1.5 py-1 rounded text-[10px] font-mono whitespace-nowrap border cursor-pointer ${
+                          isRebinding
+                            ? 'bg-amber-500 border-amber-300 text-slate-950 font-semibold animate-pulse'
+                            : 'bg-black/45 border-white/15 text-amber-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <Keyboard className="w-2.5 h-2.5" />
+                        {isRebinding ? 'Press…' : hk || 'Key'}
+                      </button>
+                      <button
                         onClick={() => props.onToggleOnStage(c.id)}
-                        className={`px-2 py-1 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                        title={c.onStage ? 'Hide character (Disappear)' : 'Show character (Appear)'}
+                        className={`flex items-center gap-1 px-2 py-1 rounded text-[10px] font-medium whitespace-nowrap cursor-pointer ${
                           c.onStage
                             ? 'bg-emerald-600/85 text-white'
                             : 'bg-white/10 text-slate-300 hover:bg-white/20'
                         }`}
                       >
-                        {c.onStage ? 'On Stage' : 'Add'}
+                        {c.onStage ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        {c.onStage ? 'Shown' : 'Hidden'}
                       </button>
                       {props.characters.length > 1 && (
                         <button
@@ -834,7 +896,7 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
           </div>
         )}
 
-        {/* VOICE STUDIO TAB (Native Accents + Expressive Gamer Presets — No Cluttered Sliders) */}
+        {/* VOICE STUDIO TAB (Clean 11:37 Single-Engine Native Voices) */}
         {tab === 'voice' && (
           <div className="space-y-4">
             {/* Native Language & Regional Accent */}
@@ -850,7 +912,15 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                 }}
                 className="w-full rounded-lg bg-black/50 border border-white/15 px-2.5 py-2 text-xs text-white outline-none focus:border-amber-400"
               >
-                {(['English', 'Indian Regional', 'East Asian', 'European'] as const).map((group) => (
+                {(
+                  [
+                    'English',
+                    'Indian Regional',
+                    'East & SE Asian',
+                    'Middle East & Africa',
+                    'European & Americas',
+                  ] as const
+                ).map((group) => (
                   <optgroup key={group} label={group}>
                     {VOICE_ACCENTS.filter((item) => item.group === group).map((item) => (
                       <option key={item.value} value={item.value}>
@@ -915,37 +985,64 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
               </div>
             </div>
 
-            {/* Expressive Gamer & Character Presets */}
+            {/* Voice & Emotion Presets (Categorized: Just Chatting / Gaming / Character) */}
             <div className="space-y-2 pt-2 border-t border-white/10">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">Voice & Emotion Presets</span>
-                <span className="text-[10px] text-slate-400">Tap to switch</span>
+                <span className="text-[10px] text-slate-400">Works offline & AI</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'justChatting', label: 'Chatting' },
+                    { id: 'gaming', label: 'Gaming' },
+                    { id: 'character', label: 'Character' },
+                    { id: 'all', label: 'All' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setPresetCategory(cat.id)}
+                    className={`py-1 px-1 rounded text-[10px] font-medium border cursor-pointer transition-colors ${
+                      presetCategory === cat.id
+                        ? 'bg-amber-500/90 border-amber-400 text-slate-950 font-semibold'
+                        : 'bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {(Object.keys(VOICE_MOD_PRESETS) as VoiceModPreset[]).map((key) => {
-                  const p = VOICE_MOD_PRESETS[key];
-                  const active = (activeCharacter.voice.modulation?.preset ?? 'hypeGamer') === key;
-                  return (
-                    <button
-                      key={key}
-                      onClick={() => {
-                        props.onUpdateVoice({
-                          pitch: p.ttsPitch,
-                          rate: p.ttsRate,
-                          modulation: { ...p.mod },
-                        });
-                      }}
-                      className={`p-2 rounded-lg text-left border cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-amber-500/20 border-amber-400 text-white'
-                          : 'bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="text-[11px] font-semibold truncate">{p.label}</div>
-                      <div className="text-[10px] text-slate-400 truncate">{p.description}</div>
-                    </button>
-                  );
-                })}
+                {(Object.keys(VOICE_MOD_PRESETS) as VoiceModPreset[])
+                  .filter((key) =>
+                    presetCategory === 'all' ? true : VOICE_MOD_PRESETS[key].category === presetCategory
+                  )
+                  .map((key) => {
+                    const p = VOICE_MOD_PRESETS[key];
+                    const active = (activeCharacter.voice.modulation?.preset ?? 'natural') === key;
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => {
+                          props.onUpdateVoice({
+                            pitch: p.ttsPitch,
+                            rate: p.ttsRate,
+                            modulation: { ...p.mod },
+                          });
+                        }}
+                        className={`p-2 rounded-lg text-left border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-500/20 border-amber-400 text-white'
+                            : 'bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold truncate">{p.label}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{p.description}</div>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
 
@@ -998,6 +1095,16 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                   >
                     <Play className="w-3.5 h-3.5" /> Read Aloud
                   </button>
+                  <button
+                    type="button"
+                    disabled={props.savingWav}
+                    onClick={() => void props.onSaveLineWav(paragraph)}
+                    title="Download this line as a .WAV file"
+                    aria-label="Download line as WAV"
+                    className="px-3 py-2 rounded-md bg-white/10 hover:bg-white/20 disabled:opacity-50 text-xs text-slate-100 cursor-pointer flex items-center gap-1"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
                   {props.speakingCharacterId && (
                     <button
                       onClick={props.onStopSpeech}
@@ -1008,12 +1115,134 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                   )}
                 </div>
                 {props.voiceStatusNote && (
-                  <p className="text-[11px] text-amber-300 flex items-center gap-1.5">
-                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                  <p className="text-[11px] text-amber-300 flex items-start gap-1.5 leading-snug">
+                    <Volume2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>{props.voiceStatusNote}</span>
                   </p>
                 )}
               </div>
+            </div>
+
+            {/* Local Open-Source TTS Server (Zero API Quota) */}
+            <div className="space-y-2 pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Server className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Local Open-Source TTS</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEnabled = !props.localTtsConfig.enabled;
+                    props.onUpdateLocalTts({ enabled: nextEnabled });
+                    setLocalTtsResult(null);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                    props.localTtsConfig.enabled
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                      : 'bg-white/[0.05] border-white/15 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {props.localTtsConfig.enabled ? 'Connected' : 'Use Local'}
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                Run Kokoro-82M, Qwen3-TTS, CosyVoice 2, or Svara-TTS on your own PC with zero daily limits.
+              </p>
+
+              {props.localTtsConfig.enabled && (
+                <div className="space-y-2 rounded-lg bg-black/35 border border-white/10 p-2.5">
+                  <label className="block space-y-1 text-[10px] text-slate-300">
+                    <span>Engine</span>
+                    <select
+                      value={props.localTtsConfig.engine}
+                      onChange={(e) => {
+                        const nextEngine = e.target.value as LocalTtsEngine;
+                        const meta = LOCAL_TTS_ENGINES.find((item) => item.id === nextEngine);
+                        props.onUpdateLocalTts({
+                          engine: nextEngine,
+                          serverUrl: meta?.defaultUrl ?? props.localTtsConfig.serverUrl,
+                          model: meta?.defaultModel ?? props.localTtsConfig.model,
+                          voiceName: meta?.defaultVoice ?? '',
+                        });
+                        setLocalTtsResult(null);
+                      }}
+                      className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                    >
+                      {LOCAL_TTS_ENGINES.map((eng) => (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    {LOCAL_TTS_ENGINES.find((eng) => eng.id === props.localTtsConfig.engine)?.hint}
+                  </p>
+
+                  <label className="block space-y-1 text-[10px] text-slate-300">
+                    <span>Server URL</span>
+                    <input
+                      type="url"
+                      value={props.localTtsConfig.serverUrl}
+                      onChange={(e) => {
+                        props.onUpdateLocalTts({ serverUrl: e.target.value });
+                        setLocalTtsResult(null);
+                      }}
+                      placeholder="http://127.0.0.1:8880"
+                      className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-[11px] text-white placeholder-slate-500 outline-none focus:border-amber-400"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="block space-y-1 text-[10px] text-slate-300">
+                      <span>Voice ID (optional)</span>
+                      <input
+                        type="text"
+                        value={props.localTtsConfig.voiceName}
+                        onChange={(e) => props.onUpdateLocalTts({ voiceName: e.target.value })}
+                        placeholder={props.localTtsConfig.engine === 'kokoro' ? 'af_heart' : 'auto'}
+                        className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-[11px] text-white placeholder-slate-500 outline-none focus:border-amber-400"
+                      />
+                    </label>
+                    <label className="block space-y-1 text-[10px] text-slate-300">
+                      <span>Model ID</span>
+                      <input
+                        type="text"
+                        value={props.localTtsConfig.model}
+                        onChange={(e) => props.onUpdateLocalTts({ model: e.target.value })}
+                        placeholder="kokoro"
+                        className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-[11px] text-white placeholder-slate-500 outline-none focus:border-amber-400"
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={localTtsTesting}
+                    onClick={async () => {
+                      setLocalTtsTesting(true);
+                      setLocalTtsResult(null);
+                      const res = await props.onTestLocalTts();
+                      setLocalTtsResult(res);
+                      setLocalTtsTesting(false);
+                    }}
+                    className="w-full py-1.5 rounded bg-white/12 hover:bg-white/20 disabled:opacity-50 text-[11px] font-medium text-white cursor-pointer"
+                  >
+                    {localTtsTesting ? 'Testing connection…' : 'Test Local Server'}
+                  </button>
+
+                  {localTtsResult && (
+                    <p
+                      className={`text-[10px] leading-snug ${
+                        localTtsResult.ok ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {localTtsResult.message}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Compact optional custom soundbite upload/record */}

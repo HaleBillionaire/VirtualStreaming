@@ -97,12 +97,18 @@ export const LIVE_BROADCAST_TARGETS: {
 export interface VoiceAccentOption {
   value: VoiceAccent;
   label: string;
-  group: 'English' | 'Indian Regional' | 'East Asian' | 'European';
+  group:
+    | 'English'
+    | 'Indian Regional'
+    | 'East & SE Asian'
+    | 'Middle East & Africa'
+    | 'European & Americas';
   browserLang: string;
   sampleLine: string;
 }
 
 export const VOICE_ACCENTS: VoiceAccentOption[] = [
+  // English Accents
   {
     value: 'en-US',
     label: 'English — American (US)',
@@ -124,6 +130,29 @@ export const VOICE_ACCENTS: VoiceAccentOption[] = [
     browserLang: 'en-IN',
     sampleLine: 'Bro honestly, that last round was insane! Everyone in chat hit subscribe right now.',
   },
+  {
+    value: 'en-ME',
+    label: 'English — Middle East',
+    group: 'English',
+    browserLang: 'en-AE',
+    sampleLine: 'Yalla chat, that play was crazy! Smash like and subscribe right now, habibi!',
+  },
+  {
+    value: 'en-NO',
+    label: 'English — Norway (Nordic)',
+    group: 'English',
+    browserLang: 'en-NO',
+    sampleLine: 'Whoa, that was actually so sick! Hit like and follow the stream, everyone!',
+  },
+  {
+    value: 'en-AF',
+    label: 'English — African Accent',
+    group: 'English',
+    browserLang: 'en-NG',
+    sampleLine: 'Eii chat, see that comeback! Nobody expected that win—drop a like and subscribe now!',
+  },
+
+  // Indian Regional & Classical Languages
   {
     value: 'hi-IN-delhi',
     label: 'Hindi — Delhi Accent',
@@ -160,44 +189,155 @@ export const VOICE_ACCENTS: VoiceAccentOption[] = [
     sampleLine: 'வணக்கம் நண்பர்களே! செம மேட்ச் இது, லைக் பண்ணுங்க சப்ஸ்கிரைப் பண்ணுங்க!',
   },
   {
+    value: 'te-IN',
+    label: 'Telugu — Native',
+    group: 'Indian Regional',
+    browserLang: 'te-IN',
+    sampleLine: 'హాయ్ ఫ్రెండ్స్! ఆట అదిరిపోయింది కదా! అందరూ లైక్ కొట్టి సబ్‌స్క్రైబ్ చేయండి!',
+  },
+  {
+    value: 'mr-IN',
+    label: 'Marathi — Native',
+    group: 'Indian Regional',
+    browserLang: 'mr-IN',
+    sampleLine: 'अरे वा, एकदम कडक मॅच होती ही! सगळ्यांनी पटकन लाईक आणि सबस्क्राईब करा!',
+  },
+  {
+    value: 'pa-IN',
+    label: 'Punjabi — Native',
+    group: 'Indian Regional',
+    browserLang: 'pa-IN',
+    sampleLine: 'ਓਏ ਬੱਲੇ ਬੱਲੇ! ਕਮਾਲ ਦਾ ਗੇਮ ਸੀ ਯਾਰ! ਸਾਰੇ ਲਾਈਕ ਤੇ ਸਬਸਕ੍ਰਾਈਬ ਕਰ ਦਿਓ!',
+  },
+  {
+    value: 'as-IN',
+    label: 'Assamese — Native',
+    group: 'Indian Regional',
+    browserLang: 'as-IN',
+    sampleLine: 'নমস্কাৰ বন্ধুসকল! আজিৰ খেলখন বহুত ধুনীয়া হৈছে, লাইক আৰু চাবস্ক্ৰাইব কৰক!',
+  },
+  {
+    value: 'mni-IN',
+    label: 'Manipuri (Meitei) — Native',
+    group: 'Indian Regional',
+    browserLang: 'mni-IN',
+    sampleLine: 'খুরুমজরি মরুপশিং! ঙসিগী গেম অসি য়াম্না ফরে, লাইক অমসুং সবস্ক্রাইব তৌবীয়ু!',
+  },
+  {
+    value: 'kn-IN',
+    label: 'Kannada — Native',
+    group: 'Indian Regional',
+    browserLang: 'kn-IN',
+    sampleLine: 'ನಮಸ್ಕಾರ ಗೆಳೆಯರೇ! ಇವತ್ತಿನ ಆಟ ಸೂಪರ್ ಆಗಿತ್ತು, ಲೈಕ್ ಮಾಡಿ ಸಬ್‌ಸ್ಕ್ರೈಬ್ ಮಾಡಿ!',
+  },
+  {
+    value: 'ml-IN',
+    label: 'Malayalam — Native',
+    group: 'Indian Regional',
+    browserLang: 'ml-IN',
+    sampleLine: 'ഹലോ കൂട്ടുകാരെ! പൊളി കളി ആയിരുന്നു ഇത്! എല്ലാവരും ലൈക്കും സബ്സ്ക്രൈബും അടിക്കൂ!',
+  },
+  {
+    value: 'bho-IN',
+    label: 'Bhojpuri — Native',
+    group: 'Indian Regional',
+    browserLang: 'hi-IN',
+    sampleLine: 'का हाल बा लोग! आज त गर्दा उड़ा देहनी जा, जल्दी से लाइक आ सब्सक्राइब ठोक द!',
+  },
+  {
+    value: 'sa-IN',
+    label: 'Sanskrit — Native Classical',
+    group: 'Indian Regional',
+    browserLang: 'sa-IN',
+    sampleLine: 'नमस्कारः मित्राणि! अद्य अतीव उत्तमः क्रीडाप्रदर्शनम् अभवत्, अनुसरणं कुरुत!',
+  },
+
+  // East & Southeast Asian Languages
+  {
     value: 'ko-KR',
     label: 'Korean — Native',
-    group: 'East Asian',
+    group: 'East & SE Asian',
     browserLang: 'ko-KR',
     sampleLine: '와 대박! 방금 그 플레이 진짜 미쳤다! 여러분 좋아요랑 구독 꼭 눌러주세요!',
   },
   {
     value: 'ja-JP',
     label: 'Japanese — Native',
-    group: 'East Asian',
+    group: 'East & SE Asian',
     browserLang: 'ja-JP',
     sampleLine: 'うわーマジかよ！今のプレイ最高すぎた！みんな高評価とチャンネル登録よろしくな！',
   },
   {
     value: 'zh-CN',
     label: 'Mandarin Chinese — Native',
-    group: 'East Asian',
+    group: 'East & SE Asian',
     browserLang: 'zh-CN',
     sampleLine: '哇塞刚才那波操作太帅了吧！兄弟们点个赞关注一下，我们继续冲！',
   },
   {
+    value: 'zh-TW',
+    label: 'Taiwanese Mandarin — Native',
+    group: 'East & SE Asian',
+    browserLang: 'zh-TW',
+    sampleLine: '哇靠剛剛那波操作超猛的啦！大家趕快按讚訂閱一下喔！',
+  },
+  {
+    value: 'vi-VN',
+    label: 'Vietnamese — Native',
+    group: 'East & SE Asian',
+    browserLang: 'vi-VN',
+    sampleLine: 'Trời ơi pha xử lý vừa rồi đỉnh quá anh em ơi! Nhớ bấm like và đăng ký kênh nha!',
+  },
+  {
+    value: 'fil-PH',
+    label: 'Filipino (Philippines) — Native',
+    group: 'East & SE Asian',
+    browserLang: 'fil-PH',
+    sampleLine: 'Grabe mga lods, ang lupet ng clutch na ‘yon! Pa-like at subscribe naman diyan!',
+  },
+
+  // Middle East & Africa
+  {
+    value: 'ar-SA',
+    label: 'Arabic — Native',
+    group: 'Middle East & Africa',
+    browserLang: 'ar-SA',
+    sampleLine: 'يا سلام على اللقطة الأسطورية! لا تنسوا اللايك والاشتراك يا شباب!',
+  },
+
+  // European & Americas
+  {
+    value: 'pt-BR',
+    label: 'Portuguese — Native',
+    group: 'European & Americas',
+    browserLang: 'pt-BR',
+    sampleLine: 'Nossa mano, que jogada absurda foi essa! Deixa o like e se inscreve no canal!',
+  },
+  {
+    value: 'ru-RU',
+    label: 'Russian — Native',
+    group: 'European & Americas',
+    browserLang: 'ru-RU',
+    sampleLine: 'Обалдеть, какой мощный момент! Ребята, ставьте лайк и подписывайтесь на канал!',
+  },
+  {
     value: 'es-ES',
     label: 'Spanish — Native',
-    group: 'European',
+    group: 'European & Americas',
     browserLang: 'es-ES',
     sampleLine: '¡Madre mía qué jugada acabamos de meter! ¡Dadle a like y seguidme ahora mismo!',
   },
   {
     value: 'fr-FR',
     label: 'French — Native',
-    group: 'European',
+    group: 'European & Americas',
     browserLang: 'fr-FR',
     sampleLine: 'Oh là là mais quel move incroyable ! Lâchez un like et abonnez-vous les amis !',
   },
   {
     value: 'de-DE',
     label: 'German — Native',
-    group: 'European',
+    group: 'European & Americas',
     browserLang: 'de-DE',
     sampleLine: 'Alter, was für ein krasser Spielzug! Lasst ein Like da und abonniert den Kanal!',
   },
@@ -221,119 +361,227 @@ export const DEFAULT_PROPORTIONS: BodyProportions = {
 
 export const VOICE_MOD_PRESETS: Record<
   VoiceModPreset,
-  { label: string; description: string; ttsPitch: number; ttsRate: number; mod: VoiceModulation }
+  {
+    label: string;
+    description: string;
+    category: 'justChatting' | 'gaming' | 'character';
+    ttsPitch: number;
+    ttsRate: number;
+    localPauseMs: number;
+    mod: VoiceModulation;
+  }
 > = {
+  // --- Just Chatting Category ---
+  noob: {
+    label: 'Noob',
+    description: 'Clumsy, puzzled beginner vibe',
+    category: 'justChatting',
+    ttsPitch: 1.07,
+    ttsRate: 0.94,
+    localPauseMs: 170,
+    mod: { preset: 'noob', pitchShift: 1.0, robotMix: 0, alienWobble: 0, echoMix: 0.04, brightness: 0.62, drive: 0 },
+  },
+  playful: {
+    label: 'Playful',
+    description: 'Teasing, breezy, bubbly chat',
+    category: 'justChatting',
+    ttsPitch: 1.08,
+    ttsRate: 1.06,
+    localPauseMs: 110,
+    mod: { preset: 'playful', pitchShift: 1.2, robotMix: 0, alienWobble: 0, echoMix: 0.05, brightness: 0.72, drive: 0 },
+  },
+  romantic: {
+    label: 'Romantic',
+    description: 'Warm, soft, affectionate tone',
+    category: 'justChatting',
+    ttsPitch: 0.93,
+    ttsRate: 0.89,
+    localPauseMs: 210,
+    mod: { preset: 'romantic', pitchShift: -1.0, robotMix: 0, alienWobble: 0, echoMix: 0.14, brightness: 0.38, drive: 0 },
+  },
+  veryRomantic: {
+    label: 'Very Romantic',
+    description: 'Deeply tender, slow & velvety',
+    category: 'justChatting',
+    ttsPitch: 0.88,
+    ttsRate: 0.82,
+    localPauseMs: 290,
+    mod: { preset: 'veryRomantic', pitchShift: -1.8, robotMix: 0, alienWobble: 0, echoMix: 0.22, brightness: 0.32, drive: 0 },
+  },
+  cunning: {
+    label: 'Cunning',
+    description: 'Slick, scheming, sharp wit',
+    category: 'justChatting',
+    ttsPitch: 0.9,
+    ttsRate: 0.95,
+    localPauseMs: 180,
+    mod: { preset: 'cunning', pitchShift: -1.5, robotMix: 0, alienWobble: 0, echoMix: 0.12, brightness: 0.44, drive: 0.08 },
+  },
+  stunning: {
+    label: 'Stunning',
+    description: 'Poised, captivating confidence',
+    category: 'justChatting',
+    ttsPitch: 0.97,
+    ttsRate: 0.92,
+    localPauseMs: 190,
+    mod: { preset: 'stunning', pitchShift: -0.3, robotMix: 0, alienWobble: 0, echoMix: 0.12, brightness: 0.56, drive: 0 },
+  },
+  authoritative: {
+    label: 'Authoritative',
+    description: 'Commanding, firm leader tone',
+    category: 'justChatting',
+    ttsPitch: 0.84,
+    ttsRate: 0.91,
+    localPauseMs: 220,
+    mod: { preset: 'authoritative', pitchShift: -2.5, robotMix: 0, alienWobble: 0, echoMix: 0.1, brightness: 0.4, drive: 0.12 },
+  },
+
+  // --- Gaming Category ---
   hypeGamer: {
     label: 'Hype Gamer',
     description: 'High-energy live reactions',
-    ttsPitch: 1.02,
-    ttsRate: 1.06,
+    category: 'gaming',
+    ttsPitch: 1.04,
+    ttsRate: 1.08,
+    localPauseMs: 85,
     mod: { preset: 'hypeGamer', pitchShift: 0.5, robotMix: 0, alienWobble: 0, echoMix: 0.05, brightness: 0.65, drive: 0.05 },
   },
   chillStreamer: {
     label: 'Chill Streamer',
     description: 'Relaxed friendly co-host',
-    ttsPitch: 0.98,
-    ttsRate: 0.98,
+    category: 'gaming',
+    ttsPitch: 0.96,
+    ttsRate: 0.95,
+    localPauseMs: 140,
     mod: { preset: 'chillStreamer', pitchShift: -0.5, robotMix: 0, alienWobble: 0, echoMix: 0.06, brightness: 0.48, drive: 0 },
   },
   proEsports: {
     label: 'Pro Esports',
     description: 'Sharp confident callouts',
-    ttsPitch: 0.96,
-    ttsRate: 1.04,
+    category: 'gaming',
+    ttsPitch: 0.94,
+    ttsRate: 1.07,
+    localPauseMs: 80,
     mod: { preset: 'proEsports', pitchShift: -1, robotMix: 0, alienWobble: 0, echoMix: 0.04, brightness: 0.58, drive: 0.08 },
   },
   funnyTroll: {
     label: 'Funny / Sarcastic',
     description: 'Cheeky teasing banter',
-    ttsPitch: 1.01,
-    ttsRate: 1.02,
+    category: 'gaming',
+    ttsPitch: 1.03,
+    ttsRate: 1.03,
+    localPauseMs: 120,
     mod: { preset: 'funnyTroll', pitchShift: 0, robotMix: 0, alienWobble: 0, echoMix: 0.04, brightness: 0.62, drive: 0 },
   },
   shockedReact: {
     label: 'Shocked React',
     description: 'Big clutch surprise energy',
-    ttsPitch: 1.05,
-    ttsRate: 1.08,
+    category: 'gaming',
+    ttsPitch: 1.1,
+    ttsRate: 1.1,
+    localPauseMs: 75,
     mod: { preset: 'shockedReact', pitchShift: 1, robotMix: 0, alienWobble: 0, echoMix: 0.06, brightness: 0.72, drive: 0.04 },
-  },
-  arcaneMage: {
-    label: 'Arcane Mage',
-    description: 'Deep dramatic spellcaster',
-    ttsPitch: 0.92,
-    ttsRate: 0.96,
-    mod: { preset: 'arcaneMage', pitchShift: -2, robotMix: 0, alienWobble: 0.06, echoMix: 0.28, brightness: 0.45, drive: 0.05 },
   },
   cozyStory: {
     label: 'Cozy Storyteller',
     description: 'Warm late-night storytelling',
-    ttsPitch: 1.0,
-    ttsRate: 0.95,
+    category: 'gaming',
+    ttsPitch: 0.98,
+    ttsRate: 0.92,
+    localPauseMs: 190,
     mod: { preset: 'cozyStory', pitchShift: 0, robotMix: 0, alienWobble: 0, echoMix: 0.1, brightness: 0.44, drive: 0 },
-  },
-  narratorEpic: {
-    label: 'Epic Narrator',
-    description: 'Cinematic lore voice',
-    ttsPitch: 0.88,
-    ttsRate: 0.93,
-    mod: { preset: 'narratorEpic', pitchShift: -3, robotMix: 0, alienWobble: 0, echoMix: 0.16, brightness: 0.42, drive: 0.1 },
   },
   natural: {
     label: 'Natural Host',
     description: 'Clean everyday speech',
+    category: 'gaming',
     ttsPitch: 1.0,
     ttsRate: 1.0,
+    localPauseMs: 120,
     mod: { preset: 'natural', pitchShift: 0, robotMix: 0, alienWobble: 0, echoMix: 0.04, brightness: 0.5, drive: 0 },
+  },
+  radio: {
+    label: 'Squad Comms',
+    description: 'Crisp tactical radio',
+    category: 'gaming',
+    ttsPitch: 0.96,
+    ttsRate: 1.08,
+    localPauseMs: 85,
+    mod: { preset: 'radio', pitchShift: 0, robotMix: 0.1, alienWobble: 0, echoMix: 0.06, brightness: 0.72, drive: 0.38 },
+  },
+
+  // --- Character Category ---
+  arcaneMage: {
+    label: 'Arcane Mage',
+    description: 'Deep dramatic spellcaster',
+    category: 'character',
+    ttsPitch: 0.87,
+    ttsRate: 0.9,
+    localPauseMs: 210,
+    mod: { preset: 'arcaneMage', pitchShift: -2, robotMix: 0, alienWobble: 0.06, echoMix: 0.28, brightness: 0.45, drive: 0.05 },
+  },
+  narratorEpic: {
+    label: 'Epic Narrator',
+    description: 'Cinematic lore voice',
+    category: 'character',
+    ttsPitch: 0.82,
+    ttsRate: 0.88,
+    localPauseMs: 230,
+    mod: { preset: 'narratorEpic', pitchShift: -3, robotMix: 0, alienWobble: 0, echoMix: 0.16, brightness: 0.42, drive: 0.1 },
   },
   anime: {
     label: 'Anime Hero',
     description: 'Expressive acting, no singing',
-    ttsPitch: 1.06,
-    ttsRate: 1.03,
+    category: 'character',
+    ttsPitch: 1.09,
+    ttsRate: 1.04,
+    localPauseMs: 105,
     mod: { preset: 'anime', pitchShift: 1.5, robotMix: 0, alienWobble: 0, echoMix: 0.06, brightness: 0.72, drive: 0 },
   },
   robotic: {
     label: 'Sci-Fi Robot',
     description: 'Crisp synthetic AI tone',
-    ttsPitch: 0.95,
-    ttsRate: 0.99,
+    category: 'character',
+    ttsPitch: 0.86,
+    ttsRate: 0.96,
+    localPauseMs: 150,
     mod: { preset: 'robotic', pitchShift: -1, robotMix: 0.75, alienWobble: 0.08, echoMix: 0.18, brightness: 0.65, drive: 0.25 },
   },
   alien: {
     label: 'Alien Mystic',
     description: 'Curious cosmic voice',
-    ttsPitch: 1.04,
-    ttsRate: 0.96,
+    category: 'character',
+    ttsPitch: 1.08,
+    ttsRate: 0.91,
+    localPauseMs: 200,
     mod: { preset: 'alien', pitchShift: 1.5, robotMix: 0.25, alienWobble: 0.7, echoMix: 0.35, brightness: 0.68, drive: 0.08 },
   },
   monster: {
     label: 'Boss Monster',
     description: 'Deep gritty villain voice',
-    ttsPitch: 0.84,
-    ttsRate: 0.92,
+    category: 'character',
+    ttsPitch: 0.76,
+    ttsRate: 0.86,
+    localPauseMs: 240,
     mod: { preset: 'monster', pitchShift: -5, robotMix: 0.15, alienWobble: 0.12, echoMix: 0.28, brightness: 0.25, drive: 0.45 },
   },
   chipmunk: {
     label: 'Mascot Sidekick',
     description: 'Playful fast cheekiness',
-    ttsPitch: 1.08,
-    ttsRate: 1.1,
+    category: 'character',
+    ttsPitch: 1.18,
+    ttsRate: 1.14,
+    localPauseMs: 70,
     mod: { preset: 'chipmunk', pitchShift: 4, robotMix: 0, alienWobble: 0, echoMix: 0.05, brightness: 0.82, drive: 0 },
   },
   echoSpirit: {
     label: 'Spirit Guide',
     description: 'Calm ethereal presence',
-    ttsPitch: 0.98,
-    ttsRate: 0.94,
+    category: 'character',
+    ttsPitch: 0.95,
+    ttsRate: 0.89,
+    localPauseMs: 240,
     mod: { preset: 'echoSpirit', pitchShift: 0.5, robotMix: 0, alienWobble: 0.18, echoMix: 0.62, brightness: 0.58, drive: 0 },
-  },
-  radio: {
-    label: 'Squad Comms',
-    description: 'Crisp tactical radio',
-    ttsPitch: 0.98,
-    ttsRate: 1.05,
-    mod: { preset: 'radio', pitchShift: 0, robotMix: 0.1, alienWobble: 0, echoMix: 0.06, brightness: 0.72, drive: 0.38 },
   },
 };
 
@@ -650,6 +898,9 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
   { id: 'eng-follow', label: 'Ask Follow + ➕ Emote Flow', key: 'O', category: 'engage' },
   { id: 'eng-cheer', label: 'Cheer + ✨ Emote Burst', key: 'K', category: 'engage' },
   { id: 'studio-cycle', label: 'Switch Active Character', key: 'Tab', category: 'studio' },
+  { id: 'studio-toggle-active', label: 'Hide / Show Active Character', key: 'C', category: 'studio' },
+  { id: 'studio-toggle-slot', label: 'Appear / Disappear Character 1–9', key: 'Shift+1–9', category: 'studio' },
+  { id: 'studio-show-all', label: 'Show All Characters', key: 'Shift+A', category: 'studio' },
   { id: 'studio-mic', label: 'Toggle Mic Lip-Sync', key: 'V', category: 'studio' },
   { id: 'studio-bg', label: 'Cycle Background', key: 'G', category: 'studio' },
   { id: 'studio-hud', label: 'Hide / Show UI', key: 'H', category: 'studio' },

@@ -1,20 +1,35 @@
-import type { MoodState, VoiceConfig } from '../types/vtuber';
+import type { MoodState, VoiceConfig, VoiceGender } from '../types/vtuber';
 import { VOICE_ACCENTS } from '../data/presets';
+import {
+  extractPcmFromWavBase64,
+  getOfflineClip,
+  pcmToWavBlob,
+  putOfflineClip,
+  triggerWavDownload,
+} from './offlineVoiceBank';
+import {
+  loadLocalTtsConfig,
+  normalizeLocalTtsUrl,
+  resolveLocalVoiceName,
+  type LocalTtsConfig,
+} from './localTtsConfig';
 
-export type SpeechStatusKind = 'ai-loading' | 'ai-speaking' | 'fallback' | 'idle';
+export type SpeechStatusKind = 'ai-loading' | 'ai-speaking' | 'fallback' | 'rate-limit' | 'idle';
 
 export interface SpeechStatus {
   kind: SpeechStatusKind;
   note: string | null;
 }
 
+const MAX_CACHE_ITEMS = 36;
+
 /**
- * Expressive gamer & native-accent speech engine.
- * - Calls server-side POST /api/tts (gemini-3.8-flash-tts on v1beta) for authentic
- *   non-singing emotional gamer speech and native regional accents.
- * - Plays WAV output through Web Audio with an AnalyserNode for real RMS lip-sync.
- * - Gracefully falls back to browser SpeechSynthesis (natural pitch 1.0 + matching lang)
- *   if GEMINI_API_KEY is unavailable or the request fails.
+ * Clean single-path expressive speech engine (restored from the 11:37 architecture).
+ * - Checks in-memory WAV cache and persistent v2 IndexedDB cache first (0ms replay, saves quota).
+ * - Calls server-side POST /api/tts (gemini-3.8-flash-tts unary WAV, with automatic
+ *   gemini-3.8-flash-lite-tts backup only when the flagship model hits 429).
+ * - Clearly surfaces 429 Free Tier rate-limit messages instead of silently disguising them.
+ * - Falls back strictly to pitch=1.0 conversational SpeechSynthesis if unavailable (never sing-songy).
  */
 export class CharacterSpeechEngine {
   private synth: SpeechSynthesis | null =
@@ -29,6 +44,9 @@ export class CharacterSpeechEngine {
   private activeCharId: string | null = null;
   private wavCache = new Map<string, ArrayBuffer>();
   private aiUnavailable = false;
+  private rateLimitedUntil = 0;
+  private lastRateLimitMessage = '';
+  private localTtsConfig: LocalTtsConfig = loadLocalTtsConfig();
 
   private onSpeakingChange: (characterId: string | null) => void;
   private onPulse: (value: number) => void;
@@ -42,6 +60,136 @@ export class CharacterSpeechEngine {
     this.onSpeakingChange = onSpeakingChange;
     this.onPulse = onPulse;
     this.onStatusChange = onStatusChange;
+  }
+
+  getLocalTtsConfig(): LocalTtsConfig {
+    return this.localTtsConfig;
+  }
+
+  setLocalTtsConfig(config: LocalTtsConfig) {
+    this.localTtsConfig = { ...config };
+  }
+
+  async testLocalTtsConnection(
+    config: LocalTtsConfig
+  ): Promise<{ ok: boolean; latencyMs?: number; message: string }> {
+    const baseUrl = normalizeLocalTtsUrl(config.serverUrl);
+    if (!baseUrl) {
+      return { ok: false, message: 'Enter a valid http:// or https:// server URL.' };
+    }
+    const start = performance.now();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const endpoints = ['/health', '/v1/models'];
+      let lastStatus = 0;
+      for (const ep of endpoints) {
+        try {
+          const res = await fetch(`${baseUrl}${ep}`, { method: 'GET', signal: controller.signal });
+          if (res.ok) {
+            const ms = Math.round(performance.now() - start);
+            return { ok: true, latencyMs: ms, message: `Connected (${ms} ms) at ${baseUrl}` };
+          }
+          lastStatus = res.status;
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') throw err;
+        }
+      }
+      return {
+        ok: false,
+        message: lastStatus
+          ? `Server replied HTTP ${lastStatus} — verify it exposes /v1/audio/speech.`
+          : `Could not reach ${baseUrl}. Make sure the server is running and CORS is enabled.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: `Timed out reaching ${baseUrl}. Verify it is running with CORS enabled.`,
+      };
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
+  private buildLocalStyleHint(voiceConfig: VoiceConfig, mood?: MoodState): string {
+    const gender = voiceConfig.gender ?? 'neutral';
+    const age = voiceConfig.ageGroup ?? 'youngAdult';
+    const preset = voiceConfig.modulation?.preset ?? 'hypeGamer';
+    const accentMeta = VOICE_ACCENTS.find((a) => a.value === voiceConfig.accent);
+    const moodParts: string[] = [];
+    if (mood) {
+      if (mood.happiness >= 60) moodParts.push('happy and energetic');
+      if (mood.anger >= 55) moodParts.push('passionate and fired up');
+      if (mood.sadness >= 55) moodParts.push('sad and deflated');
+      if (mood.surprise >= 55) moodParts.push('shocked and surprised');
+    }
+    return [
+      `${gender} ${age} speaker`,
+      `style: ${preset}`,
+      accentMeta ? `accent/language: ${accentMeta.label}` : '',
+      moodParts.length > 0 ? `emotion: ${moodParts.join(', ')}` : 'emotion: expressive conversational',
+      'Read as natural live-stream speech, never singing.',
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  private async requestLocalTts(
+    baseUrl: string,
+    text: string,
+    voiceConfig: VoiceConfig,
+    mood: MoodState | undefined,
+    signal?: AbortSignal
+  ): Promise<ArrayBuffer> {
+    const cfg = this.localTtsConfig;
+    const accent = voiceConfig.accent ?? 'en-US';
+    const gender = voiceConfig.gender ?? 'neutral';
+    const resolvedVoice = resolveLocalVoiceName(cfg, accent, gender);
+    const isRichPromptEngine =
+      cfg.engine === 'qwen3' || cfg.engine === 'cosyvoice2' || cfg.engine === 'svara';
+
+    const payload: Record<string, unknown> = {
+      model: cfg.model.trim() || cfg.engine,
+      input: text,
+      voice: resolvedVoice,
+      response_format: 'wav',
+      speed: 1.0,
+    };
+
+    if (isRichPromptEngine) {
+      payload.instructions = this.buildLocalStyleHint(voiceConfig, mood);
+      payload.kairo = {
+        accent,
+        preset: voiceConfig.modulation?.preset ?? 'hypeGamer',
+        gender,
+        ageGroup: voiceConfig.ageGroup ?? 'youngAdult',
+        mood: mood
+          ? {
+              happiness: mood.happiness,
+              anger: mood.anger,
+              sadness: mood.sadness,
+              surprise: mood.surprise,
+            }
+          : undefined,
+      };
+    }
+
+    const res = await fetch(`${baseUrl}/v1/audio/speech`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(errText ? `Local TTS HTTP ${res.status}: ${errText.slice(0, 140)}` : `Local TTS HTTP ${res.status}`);
+    }
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength < 64) {
+      throw new Error('Local TTS server returned empty audio.');
+    }
+    return buf;
   }
 
   getVoices(): SpeechSynthesisVoice[] {
@@ -75,11 +223,14 @@ export class CharacterSpeechEngine {
           mood.surprise >= 55 ? 'U' : '',
         ].join('') || 'N'
       : 'N';
-    return `${preset}|${accent}|${gender}|${ageGroup}|${moodBucket}|${text}`;
+    if (this.localTtsConfig.enabled) {
+      return `local|${this.localTtsConfig.engine}|${this.localTtsConfig.voiceName}|${preset}|${accent}|${gender}|${ageGroup}|${moodBucket}|${text}`;
+    }
+    return `v2|${preset}|${accent}|${gender}|${ageGroup}|${moodBucket}|${text}`;
   }
 
-  private storeCache(key: string, buf: ArrayBuffer) {
-    if (this.wavCache.size >= 24) {
+  private storeWavCache(key: string, buf: ArrayBuffer) {
+    if (this.wavCache.size >= MAX_CACHE_ITEMS) {
       const firstKey = this.wavCache.keys().next().value;
       if (firstKey !== undefined) this.wavCache.delete(firstKey);
     }
@@ -115,106 +266,305 @@ export class CharacterSpeechEngine {
 
     const accent = voiceConfig.accent ?? 'en-US';
     const preset = voiceConfig.modulation?.preset ?? 'hypeGamer';
+    const cacheKey = this.buildCacheKey(clean, voiceConfig, mood);
 
-    // Try cached AI WAV first, then server-side /api/tts
-    if (!this.aiUnavailable) {
-      const cacheKey = this.buildCacheKey(clean, voiceConfig, mood);
-      const cached = this.wavCache.get(cacheKey);
-      if (cached) {
-        await this.playWavBuffer(cached.slice(0), voiceConfig.volume, myGen, onEnd);
+    // 1. Instant replay from in-memory WAV cache (0ms, zero quota!)
+    const cachedWav = this.wavCache.get(cacheKey);
+    if (cachedWav) {
+      await this.playWavBuffer(cachedWav.slice(0), voiceConfig.volume, myGen, 'Speaking (Cached Native AI Voice)', onEnd);
+      return;
+    }
+
+    // 2. Instant replay from persistent v2 IndexedDB cache (0ms, zero quota!)
+    if (!this.localTtsConfig.enabled) {
+      const storedClip = await getOfflineClip(cacheKey);
+      if (myGen !== this.generation) return;
+      if (storedClip) {
+        const blob = pcmToWavBlob(storedClip.pcmBytes, storedClip.sampleRate);
+        const buf = await blob.arrayBuffer();
+        if (myGen !== this.generation) return;
+        this.storeWavCache(cacheKey, buf);
+        await this.playWavBuffer(buf, voiceConfig.volume, myGen, 'Speaking (Saved Native AI Voice)', onEnd);
         return;
       }
+    }
 
-      this.onStatusChange?.({ kind: 'ai-loading', note: 'Generating native gamer voice…' });
-      const controller = new AbortController();
-      this.abortController = controller;
-
+    // 2b. Direct Local Open-Source TTS Server (Kokoro, Qwen3-TTS, CosyVoice 2, Svara-TTS, OpenAI-compatible)
+    if (this.localTtsConfig.enabled) {
+      const localUrl = normalizeLocalTtsUrl(this.localTtsConfig.serverUrl);
+      if (!localUrl) {
+        this.speakFallback(
+          clean,
+          voiceConfig,
+          myGen,
+          'Invalid Local TTS URL — enter a valid http://127.0.0.1:PORT address.',
+          'fallback',
+          onEnd
+        );
+        return;
+      }
+      this.ensureAudioContext();
+      this.onStatusChange?.({
+        kind: 'ai-loading',
+        note: `Generating local voice (${this.localTtsConfig.engine})…`,
+      });
+      const localController = new AbortController();
+      this.abortController = localController;
       try {
-        const res = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            text: clean,
-            accent,
-            preset,
-            gender: voiceConfig.gender ?? 'neutral',
-            ageGroup: voiceConfig.ageGroup ?? 'youngAdult',
-            mood: mood
-              ? {
-                  happiness: mood.happiness,
-                  anger: mood.anger,
-                  sadness: mood.sadness,
-                  surprise: mood.surprise,
-                }
-              : undefined,
-          }),
-        });
-
+        const audioBuf = await this.requestLocalTts(
+          localUrl,
+          clean,
+          voiceConfig,
+          mood,
+          localController.signal
+        );
         if (myGen !== this.generation) return;
+        this.storeWavCache(cacheKey, audioBuf);
+        await this.playWavBuffer(
+          audioBuf,
+          voiceConfig.volume,
+          myGen,
+          `Speaking (Local ${this.localTtsConfig.engine})`,
+          onEnd
+        );
+        return;
+      } catch (err) {
+        if (myGen !== this.generation || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        const detail = err instanceof Error ? err.message : 'Server unreachable.';
+        this.speakFallback(
+          clean,
+          voiceConfig,
+          myGen,
+          `Local TTS failed (${detail}) — start server at ${localUrl} or turn off Local TTS.`,
+          'fallback',
+          onEnd
+        );
+        return;
+      } finally {
+        if (this.abortController === localController) {
+          this.abortController = null;
+        }
+      }
+    }
 
-        if (res.ok) {
-          const data = (await res.json()) as { audioBase64?: string };
-          if (data.audioBase64) {
-            const wavBuf = this.base64ToArrayBuffer(data.audioBase64);
-            this.storeCache(cacheKey, wavBuf);
-            await this.playWavBuffer(wavBuf, voiceConfig.volume, myGen, onEnd);
-            return;
+    // 3. Respect active client-side cooldown after 429 so UI responds immediately
+    if (Date.now() < this.rateLimitedUntil) {
+      this.speakFallback(clean, voiceConfig, myGen, this.lastRateLimitMessage, 'rate-limit', onEnd);
+      return;
+    }
+
+    if (this.aiUnavailable) {
+      this.speakFallback(
+        clean,
+        voiceConfig,
+        myGen,
+        'Browser voice active (add GEMINI_API_KEY in Settings > Secrets for native AI voices).',
+        'fallback',
+        onEnd
+      );
+      return;
+    }
+
+    this.ensureAudioContext();
+    this.onStatusChange?.({ kind: 'ai-loading', note: 'Generating native AI voice…' });
+    const controller = new AbortController();
+    this.abortController = controller;
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          text: clean,
+          accent,
+          preset,
+          gender: voiceConfig.gender ?? 'neutral',
+          ageGroup: voiceConfig.ageGroup ?? 'youngAdult',
+          mood: mood
+            ? {
+                happiness: mood.happiness,
+                anger: mood.anger,
+                sadness: mood.sadness,
+                surprise: mood.surprise,
+              }
+            : undefined,
+        }),
+      });
+
+      if (myGen !== this.generation) return;
+
+      if (res.ok) {
+        const data = (await res.json()) as { audioBase64?: string; model?: string; cached?: boolean };
+        if (data.audioBase64) {
+          const wavBuf = this.base64ToArrayBuffer(data.audioBase64);
+          this.storeWavCache(cacheKey, wavBuf);
+          const extracted = extractPcmFromWavBase64(data.audioBase64);
+          if (extracted) {
+            void putOfflineClip(cacheKey, extracted.pcmBytes, extracted.sampleRate, clean.slice(0, 60));
           }
-        } else {
-          const errBody = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
-          if (errBody.code === 'MISSING_API_KEY' || res.status === 503) {
-            this.aiUnavailable = true;
-            this.speakFallback(
-              clean,
-              voiceConfig,
-              myGen,
-              'Browser voice active (add GEMINI_API_KEY for native AI gamer accents).',
-              onEnd
-            );
-            return;
-          }
+          const label = data.cached
+            ? 'Speaking (Cached Native AI Voice)'
+            : data.model === 'gemini-3.8-flash-lite-tts'
+              ? 'Speaking (Native AI Voice · Lite)'
+              : 'Speaking (Native AI Voice)';
+          await this.playWavBuffer(wavBuf, voiceConfig.volume, myGen, label, onEnd);
+          return;
+        }
+      } else {
+        const errBody = (await res.json().catch(() => ({}))) as {
+          code?: string;
+          error?: string;
+          retryAfterMs?: number;
+        };
+        if (errBody.code === 'MISSING_API_KEY' || res.status === 503) {
+          this.aiUnavailable = true;
           this.speakFallback(
             clean,
             voiceConfig,
             myGen,
-            errBody.error || 'AI voice unavailable — using browser fallback.',
+            'Browser voice active (add GEMINI_API_KEY in Settings > Secrets for native AI voices).',
+            'fallback',
             onEnd
           );
           return;
         }
-      } catch (err) {
-        if (myGen !== this.generation || (err instanceof Error && err.name === 'AbortError')) {
+        if (res.status === 429 || errBody.code === 'RATE_LIMIT') {
+          const cooldownMs =
+            typeof errBody.retryAfterMs === 'number' && errBody.retryAfterMs > 0
+              ? Math.min(Math.max(errBody.retryAfterMs, 60 * 1000), 15 * 60 * 1000)
+              : 10 * 60 * 1000;
+          this.rateLimitedUntil = Date.now() + cooldownMs;
+          this.lastRateLimitMessage =
+            errBody.error ||
+            'Daily Free Tier limit reached (10/day). Upgrade your key in Settings > Secrets for full native AI voices.';
+          this.speakFallback(clean, voiceConfig, myGen, this.lastRateLimitMessage, 'rate-limit', onEnd);
           return;
         }
         this.speakFallback(
           clean,
           voiceConfig,
           myGen,
-          'Could not reach AI voice server — using browser fallback.',
+          errBody.error || 'AI voice temporarily unavailable — using neutral browser fallback.',
+          'fallback',
           onEnd
         );
         return;
-      } finally {
-        if (this.abortController === controller) {
-          this.abortController = null;
-        }
+      }
+    } catch (err) {
+      if (myGen !== this.generation || (err instanceof Error && err.name === 'AbortError')) {
+        return;
+      }
+      this.speakFallback(
+        clean,
+        voiceConfig,
+        myGen,
+        'Could not reach AI voice server — using neutral browser fallback.',
+        'fallback',
+        onEnd
+      );
+      return;
+    } finally {
+      if (this.abortController === controller) {
+        this.abortController = null;
+      }
+    }
+  }
+
+  async saveLineAsWav(
+    charName: string,
+    text: string,
+    voiceConfig: VoiceConfig,
+    mood?: MoodState
+  ): Promise<{ ok: boolean; error?: string }> {
+    const clean = text.trim();
+    if (!clean) return { ok: false, error: 'Enter a line first.' };
+    const cacheKey = this.buildCacheKey(clean, voiceConfig, mood);
+
+    const cachedWav = this.wavCache.get(cacheKey);
+    if (cachedWav) {
+      triggerWavDownload(
+        new Blob([cachedWav], { type: 'audio/wav' }),
+        `${charName}-${voiceConfig.accent ?? 'en-US'}-${voiceConfig.modulation?.preset ?? 'natural'}`
+      );
+      return { ok: true };
+    }
+
+    if (this.localTtsConfig.enabled) {
+      const localUrl = normalizeLocalTtsUrl(this.localTtsConfig.serverUrl);
+      if (!localUrl) return { ok: false, error: 'Invalid Local TTS URL.' };
+      try {
+        const audioBuf = await this.requestLocalTts(localUrl, clean, voiceConfig, mood);
+        this.storeWavCache(cacheKey, audioBuf);
+        triggerWavDownload(
+          new Blob([audioBuf], { type: 'audio/wav' }),
+          `${charName}-${this.localTtsConfig.engine}-${voiceConfig.accent ?? 'en-US'}`
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : `Could not reach local TTS at ${localUrl}.`,
+        };
       }
     }
 
-    this.speakFallback(
-      clean,
-      voiceConfig,
-      myGen,
-      'Browser voice active (add GEMINI_API_KEY for native AI gamer accents).',
-      onEnd
-    );
+    const stored = await getOfflineClip(cacheKey);
+    if (stored) {
+      triggerWavDownload(
+        pcmToWavBlob(stored.pcmBytes, stored.sampleRate),
+        `${charName}-${voiceConfig.accent ?? 'en-US'}-${voiceConfig.modulation?.preset ?? 'natural'}`
+      );
+      return { ok: true };
+    }
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clean,
+          accent: voiceConfig.accent ?? 'en-US',
+          preset: voiceConfig.modulation?.preset ?? 'natural',
+          gender: voiceConfig.gender ?? 'neutral',
+          ageGroup: voiceConfig.ageGroup ?? 'youngAdult',
+          mood: mood
+            ? {
+                happiness: mood.happiness,
+                anger: mood.anger,
+                sadness: mood.sadness,
+                surprise: mood.surprise,
+              }
+            : undefined,
+        }),
+      });
+      const data = (await res.json()) as { audioBase64?: string; error?: string };
+      if (!res.ok || !data.audioBase64) {
+        return { ok: false, error: data.error || 'Could not generate WAV clip.' };
+      }
+      const wavBuf = this.base64ToArrayBuffer(data.audioBase64);
+      this.storeWavCache(cacheKey, wavBuf);
+      const extracted = extractPcmFromWavBase64(data.audioBase64);
+      if (extracted) {
+        await putOfflineClip(cacheKey, extracted.pcmBytes, extracted.sampleRate, clean.slice(0, 60));
+      }
+      triggerWavDownload(
+        new Blob([wavBuf], { type: 'audio/wav' }),
+        `${charName}-${voiceConfig.accent ?? 'en-US'}-${voiceConfig.modulation?.preset ?? 'natural'}`
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error reaching voice server.' };
+    }
   }
 
   private async playWavBuffer(
     wavBuf: ArrayBuffer,
     volume: number,
     myGen: number,
+    statusNote: string,
     onEnd?: () => void
   ) {
     try {
@@ -238,7 +588,7 @@ export class CharacterSpeechEngine {
       analyser.connect(ctx.destination);
 
       this.activeSource = source;
-      this.onStatusChange?.({ kind: 'ai-speaking', note: 'Speaking with Native AI Gamer Voice' });
+      this.onStatusChange?.({ kind: 'ai-speaking', note: statusNote });
 
       const timeData = new Uint8Array(analyser.frequencyBinCount);
       const tick = () => {
@@ -250,8 +600,7 @@ export class CharacterSpeechEngine {
           sumSq += norm * norm;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
-        const mouth = Math.min(1, Math.max(0, rms * 3.8));
-        this.onPulse(mouth);
+        this.onPulse(Math.min(1, Math.max(0, rms * 3.8)));
         this.rafId = window.requestAnimationFrame(tick);
       };
       this.rafId = window.requestAnimationFrame(tick);
@@ -270,17 +619,46 @@ export class CharacterSpeechEngine {
     }
   }
 
+  private pickBestFallbackVoice(
+    voices: SpeechSynthesisVoice[],
+    targetLang: string,
+    gender: VoiceGender
+  ): SpeechSynthesisVoice | undefined {
+    const lowerLang = targetLang.toLowerCase();
+    const langPrefix = lowerLang.split('-')[0];
+    const femaleHints = /female|woman|samantha|ava|zira|aria|jenny|sonia|veena|lekha|heera|kyoko|yuna/i;
+    const maleHints = /male|man|daniel|alex|david|mark|guy|rishi|prabhat|otoya|thomas/i;
+
+    let best: SpeechSynthesisVoice | undefined;
+    let bestScore = -Infinity;
+    for (const v of voices) {
+      const vLang = v.lang.toLowerCase();
+      let score = 0;
+      if (vLang === lowerLang) score += 100;
+      else if (vLang.startsWith(langPrefix)) score += 60;
+      if (gender === 'female' && femaleHints.test(v.name)) score += 20;
+      if (gender === 'male' && maleHints.test(v.name)) score += 20;
+      if (/natural|neural|enhanced|google/i.test(v.name)) score += 15;
+      if (/espeak|mbrola/i.test(v.name)) score -= 25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
   private speakFallback(
     clean: string,
     voiceConfig: VoiceConfig,
     myGen: number,
     note: string,
+    kind: SpeechStatusKind,
     onEnd?: () => void
   ) {
     if (myGen !== this.generation) return;
-    this.onStatusChange?.({ kind: 'fallback', note });
+    this.onStatusChange?.({ kind, note });
 
-    // Subtle rhythmic pulse for fallback SpeechSynthesis
     let phase = 0;
     this.pulseTimer = window.setInterval(() => {
       phase += 0.5;
@@ -297,20 +675,19 @@ export class CharacterSpeechEngine {
 
     const accentMeta = VOICE_ACCENTS.find((a) => a.value === voiceConfig.accent);
     const targetLang = accentMeta?.browserLang ?? 'en-US';
-
     const utt = new SpeechSynthesisUtterance(clean);
     utt.lang = targetLang;
     // Keep pitch strictly conversational (1.0) so fallback never sounds sing-songy.
     utt.pitch = 1.0;
-    utt.rate = Math.min(1.12, Math.max(0.92, voiceConfig.rate || 1.0));
-    utt.volume = voiceConfig.volume;
+    utt.rate = 1.0;
+    utt.volume = Math.max(0, Math.min(1, voiceConfig.volume));
 
-    const voices = this.synth.getVoices();
-    const langPrefix = targetLang.split('-')[0].toLowerCase();
-    const exactMatch = voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase());
-    const prefixMatch = voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-    if (exactMatch) utt.voice = exactMatch;
-    else if (prefixMatch) utt.voice = prefixMatch;
+    const match = this.pickBestFallbackVoice(
+      this.synth.getVoices(),
+      targetLang,
+      voiceConfig.gender ?? 'neutral'
+    );
+    if (match) utt.voice = match;
 
     utt.onboundary = () => {
       this.onPulse(0.85);
@@ -348,7 +725,7 @@ export class CharacterSpeechEngine {
         this.activeSource.stop();
         this.activeSource.disconnect();
       } catch {
-        // ignore stop errors
+        // ignore
       }
       this.activeSource = null;
     }
@@ -371,7 +748,7 @@ export class CharacterSpeechEngine {
       try {
         this.synth.cancel();
       } catch {
-        // ignore cancel errors
+        // ignore
       }
     }
     if (this.activeCharId !== null) {

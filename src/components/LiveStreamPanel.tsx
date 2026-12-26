@@ -48,6 +48,7 @@ import {
   STREAM_PLATFORMS,
 } from '../data/presets';
 import { exportChatMessages } from '../utils/chatExport';
+import { getCharacterToggleHotkey } from '../utils/hotkeys';
 
 export interface LiveStreamSessionState {
   status: 'offline' | 'connecting' | 'live' | 'error';
@@ -64,6 +65,9 @@ interface LiveStreamPanelProps {
   onChangeTab: (t: StreamTab) => void;
   onClose: () => void;
   character: VTuberCharacter;
+  characters: VTuberCharacter[];
+  onToggleCharacterOnStage: (id: string) => void;
+  onShowAllCharacters: () => void;
   cameraPreset: CameraPreset;
   onChangeCameraPreset: (p: CameraPreset) => void;
   onResetPositions: () => void;
@@ -445,6 +449,53 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                     {p.label}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Appear / Disappear Characters (Hotkeys) */}
+            <div className="space-y-1.5 pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-white">
+                  Appear / Hide Characters (C = Active)
+                </span>
+                <button
+                  type="button"
+                  onClick={props.onShowAllCharacters}
+                  className="text-[10px] text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  Show All (Shift+A)
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {props.characters.map((c, idx) => {
+                  const hk = getCharacterToggleHotkey(c, idx);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => props.onToggleCharacterOnStage(c.id)}
+                      className={`flex items-center justify-between gap-1.5 px-2 py-1.5 rounded text-[10px] border cursor-pointer transition-colors ${
+                        c.onStage
+                          ? 'bg-emerald-600/25 border-emerald-400/45 text-emerald-100 hover:bg-emerald-600/35'
+                          : 'bg-white/[0.04] border-white/10 text-slate-400 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1 min-w-0 truncate">
+                        {c.onStage ? (
+                          <Eye className="w-3 h-3 shrink-0 text-emerald-300" />
+                        ) : (
+                          <EyeOff className="w-3 h-3 shrink-0 text-slate-500" />
+                        )}
+                        <span className="truncate font-medium">{c.name}</span>
+                      </span>
+                      {hk && (
+                        <kbd className="px-1 py-0.5 rounded bg-black/45 border border-white/15 font-mono text-[9px] text-amber-300 shrink-0">
+                          {hk}
+                        </kbd>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

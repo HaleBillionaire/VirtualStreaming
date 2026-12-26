@@ -26,6 +26,7 @@ import type {
   VoiceConfig,
   VoiceGender,
   VoiceModPreset,
+  VoiceSpeedMode,
   VTuberCharacter,
 } from './types/vtuber';
 import {
@@ -48,8 +49,14 @@ import { HelpModal } from './components/HelpModal';
 import { AudioLipSyncAnalyzer } from './utils/audioLipSync';
 import { TwitchChatClient } from './utils/twitchClient';
 import { CharacterSpeechEngine } from './utils/speechEngine';
+import {
+  loadLocalTtsConfig,
+  saveLocalTtsConfig,
+  type LocalTtsConfig,
+} from './utils/localTtsConfig';
 import { VoiceModulatorEngine } from './utils/voiceModulator';
 import { MicSpeechCapture } from './utils/micSpeechReply';
+import { getCharacterToggleHotkey, matchesHotkey } from './utils/hotkeys';
 
 const STORAGE_KEY_CHARS = 'kairo_stage_characters_v3';
 const STORAGE_KEY_THEME = 'kairo_stage_theme_v1';
@@ -101,6 +108,11 @@ function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberC
       )
         ? (rawVoice.ageGroup as VoiceAgeGroup)
         : fallback.voice.ageGroup ?? 'youngAdult',
+      speedMode: (['fast', 'instant', 'studio'] as VoiceSpeedMode[]).includes(
+        rawVoice.speedMode as VoiceSpeedMode
+      )
+        ? (rawVoice.speedMode as VoiceSpeedMode)
+        : 'fast',
       voiceURI: rawVoice.voiceURI ?? '',
       pitch: rawVoice.pitch ?? 1.0,
       rate: rawVoice.rate ?? 1.0,
@@ -111,6 +123,7 @@ function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberC
         ...(rawVoice.modulation ?? {}),
       },
     },
+    toggleHotkey: typeof raw.toggleHotkey === 'string' ? raw.toggleHotkey : undefined,
   };
 }
 
@@ -194,6 +207,8 @@ export default function App() {
   const [isRecordingSample, setIsRecordingSample] = useState(false);
   const [voiceSavedFlash, setVoiceSavedFlash] = useState(false);
   const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
+  const [savingWav, setSavingWav] = useState(false);
+  const [localTtsConfig, setLocalTtsConfig] = useState<LocalTtsConfig>(() => loadLocalTtsConfig());
 
   // Live Chat (Twitch + YouTube + Local)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -252,6 +267,7 @@ export default function App() {
   const readAuthorRef = useRef(readAuthorName);
   const activeCharIdRef = useRef(activeCharacterId);
   const charactersRef = useRef(characters);
+  const rebindingHotkeyRef = useRef(false);
   autoReadRef.current = autoReadChat;
   readAuthorRef.current = readAuthorName;
   activeCharIdRef.current = activeCharacterId;
@@ -307,7 +323,7 @@ export default function App() {
         if (status.note) setVoiceStatusNote(status.note);
         else if (status.kind === 'idle') {
           setVoiceStatusNote((prev) =>
-            prev?.startsWith('Generating') || prev?.startsWith('Speaking with') ? null : prev
+            prev?.startsWith('Generating') || prev?.startsWith('Speaking') ? null : prev
           );
         }
       }
@@ -939,9 +955,26 @@ export default function App() {
     });
   }, []);
 
-  // Global Hotkeys (moods + gestures + Like/Subscribe/Follow/Cheer + studio controls)
+  const toggleCharacterOnStage = useCallback((id: string) => {
+    setCharacters((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, onStage: !c.onStage } : c))
+    );
+  }, []);
+
+  const showAllCharacters = useCallback(() => {
+    setCharacters((prev) => prev.map((c) => (c.onStage ? c : { ...c, onStage: true })));
+  }, []);
+
+  const updateCharacterHotkey = useCallback((id: string, hotkey: string) => {
+    setCharacters((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, toggleHotkey: hotkey } : c))
+    );
+  }, []);
+
+  // Global Hotkeys (moods + gestures + appear/disappear + Like/Subscribe/Follow/Cheer + studio controls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (rebindingHotkeyRef.current) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -956,8 +989,35 @@ export default function App() {
         return;
       }
 
+      // Show all hidden characters at once (Shift+A)
+      if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'KeyA') {
+        e.preventDefault();
+        showAllCharacters();
+        return;
+      }
+
+      // Per-character appear/disappear hotkeys (default Shift+1..9 or custom bound key)
+      const list = charactersRef.current;
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        const binding = getCharacterToggleHotkey(ch, i);
+        if (binding && matchesHotkey(e, binding)) {
+          e.preventDefault();
+          toggleCharacterOnStage(ch.id);
+          return;
+        }
+      }
+
+      // Ignore unmodified single-letter shortcuts if Ctrl/Alt/Meta/Shift is held
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) {
+        return;
+      }
+
       const k = e.key.toUpperCase();
       switch (k) {
+        case 'C':
+          toggleCharacterOnStage(activeCharIdRef.current);
+          break;
         case '1':
           updateActiveCharacterMood({ happiness: 0, anger: 0, sadness: 0, surprise: 0 });
           break;
@@ -1029,6 +1089,8 @@ export default function App() {
     cycleActiveCharacter,
     cycleTheme,
     handleTriggerCta,
+    showAllCharacters,
+    toggleCharacterOnStage,
     toggleMic,
     triggerAction,
     updateActiveCharacterMood,
@@ -1404,15 +1466,11 @@ export default function App() {
           characters={characters}
           activeCharacter={activeCharacter}
           onSelectCharacter={setActiveCharacterId}
-          onToggleOnStage={(id) =>
-            setCharacters((prev) => {
-              const target = prev.find((c) => c.id === id);
-              if (!target) return prev;
-              const onStageCount = prev.filter((c) => c.onStage).length;
-              if (target.onStage && onStageCount <= 1) return prev;
-              return prev.map((c) => (c.id === id ? { ...c, onStage: !c.onStage } : c));
-            })
-          }
+          onToggleOnStage={toggleCharacterOnStage}
+          onUpdateCharacterHotkey={updateCharacterHotkey}
+          onRebindingChange={(active) => {
+            rebindingHotkeyRef.current = active;
+          }}
           onDeleteCharacter={(id) =>
             setCharacters((prev) => {
               if (prev.length <= 1) return prev;
@@ -1443,6 +1501,36 @@ export default function App() {
           onPlayVoiceSample={handlePlayVoiceSample}
           voiceSavedFlash={voiceSavedFlash}
           voiceStatusNote={voiceStatusNote}
+          savingWav={savingWav}
+          onSaveLineWav={async (text) => {
+            if (!speechRef.current) return;
+            setSavingWav(true);
+            setVoiceStatusNote('Saving .WAV file…');
+            const res = await speechRef.current.saveLineAsWav(
+              activeCharacter.name,
+              text,
+              activeCharacter.voice,
+              activeCharacter.mood
+            );
+            setSavingWav(false);
+            setVoiceStatusNote(res.ok ? 'Downloaded .WAV clip to your machine!' : res.error || 'Could not save WAV.');
+          }}
+          localTtsConfig={localTtsConfig}
+          onUpdateLocalTts={(patch) => {
+            setLocalTtsConfig((prev) => {
+              const next = { ...prev, ...patch };
+              saveLocalTtsConfig(next);
+              speechRef.current?.setLocalTtsConfig(next);
+              return next;
+            });
+          }}
+          onTestLocalTts={async () => {
+            if (!speechRef.current) {
+              return { ok: false, message: 'Speech engine is not ready yet.' };
+            }
+            speechRef.current.setLocalTtsConfig(localTtsConfig);
+            return speechRef.current.testLocalTtsConnection(localTtsConfig);
+          }}
         />
       )}
 
@@ -1454,6 +1542,9 @@ export default function App() {
           onChangeTab={setStreamTab}
           onClose={() => setStreamOpen(false)}
           character={activeCharacter}
+          characters={characters}
+          onToggleCharacterOnStage={toggleCharacterOnStage}
+          onShowAllCharacters={showAllCharacters}
           cameraPreset={cameraPreset}
           onChangeCameraPreset={setCameraPreset}
           onResetPositions={() => stageRef.current?.resetPositions()}

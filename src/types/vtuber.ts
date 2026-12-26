@@ -72,19 +72,46 @@ export type VoiceAccent =
   | 'en-US'
   | 'en-GB'
   | 'en-IN'
+  | 'en-ME'
+  | 'en-NO'
+  | 'en-AF'
   | 'ko-KR'
   | 'ja-JP'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'vi-VN'
+  | 'fil-PH'
   | 'hi-IN-delhi'
   | 'hi-IN-maharashtra'
   | 'or-IN'
   | 'bn-IN'
   | 'ta-IN'
+  | 'te-IN'
+  | 'mr-IN'
+  | 'pa-IN'
+  | 'as-IN'
+  | 'mni-IN'
+  | 'kn-IN'
+  | 'ml-IN'
+  | 'bho-IN'
+  | 'sa-IN'
+  | 'ar-SA'
+  | 'pt-BR'
+  | 'ru-RU'
   | 'es-ES'
   | 'fr-FR'
-  | 'de-DE'
-  | 'zh-CN';
+  | 'de-DE';
+
+export type VoicePresetCategory = 'justChatting' | 'gaming' | 'character';
 
 export type VoiceModPreset =
+  | 'noob'
+  | 'playful'
+  | 'romantic'
+  | 'veryRomantic'
+  | 'cunning'
+  | 'stunning'
+  | 'authoritative'
   | 'hypeGamer'
   | 'chillStreamer'
   | 'proEsports'
@@ -124,10 +151,13 @@ export type SpeechPriorityMode = 'engage' | 'mic' | 'story' | 'chat';
 
 export type SpeechSource = 'engage' | 'mic' | 'story' | 'chat' | 'reply' | 'manual';
 
+export type VoiceSpeedMode = 'fast' | 'instant' | 'studio';
+
 export interface VoiceConfig {
   accent: VoiceAccent;
   gender: VoiceGender;
   ageGroup: VoiceAgeGroup;
+  speedMode?: VoiceSpeedMode;
   voiceURI: string;
   pitch: number; // 0.3 - 2.0 (fallback SpeechSynthesis only)
   rate: number; // 0.5 - 2.0 (fallback SpeechSynthesis only)
@@ -203,6 +233,7 @@ export interface VTuberCharacter {
   role: string;
   bio: string;
   onStage: boolean;
+  toggleHotkey?: string;
   position: { x: number; z: number };
   facingYaw: number;
   appearance: CharacterAppearance;

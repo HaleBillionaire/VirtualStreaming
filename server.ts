@@ -22,7 +22,7 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-// Dedicated v1beta client for gemini-3.8-flash-tts (SDK 3.0+ defaults to v1).
+// Dedicated v1beta client for gemini-3.8-flash-lite-tts & gemini-3.8-flash-tts (SDK 3.0+ defaults to v1).
 const rawGeminiKey = process.env.GEMINI_API_KEY;
 const audioAi: GoogleGenAI | null =
   rawGeminiKey && rawGeminiKey !== 'MY_GEMINI_API_KEY'
@@ -34,6 +34,13 @@ const audioAi: GoogleGenAI | null =
     : null;
 
 const ALLOWED_VOICE_PRESETS = [
+  'noob',
+  'playful',
+  'romantic',
+  'veryRomantic',
+  'cunning',
+  'stunning',
+  'authoritative',
   'hypeGamer',
   'chillStreamer',
   'proEsports',
@@ -123,9 +130,134 @@ const TTS_ACCENT_PROFILES: Record<string, { lang: string; instruction: string }>
     instruction:
       'Speak like an authentic native Mandarin Chinese speaker with natural tones, conversational flow, and expressive streamer warmth.',
   },
+  'en-ME': {
+    lang: 'en-AE',
+    instruction:
+      'Speak English with an authentic, warm Middle Eastern / Gulf English accent, lively friendly cadence, and natural gamer energy.',
+  },
+  'en-NO': {
+    lang: 'en-NO',
+    instruction:
+      'Speak English with a subtle, authentic Norwegian Nordic accent, relaxed Scandinavian intonation, and natural everyday streamer rhythm.',
+  },
+  'en-AF': {
+    lang: 'en-NG',
+    instruction:
+      'Speak English with an authentic, expressive African accent (natural West/Pan-African cadence), upbeat warmth, rhythmic stress, and lively gaming charisma.',
+  },
+  'zh-TW': {
+    lang: 'zh-TW',
+    instruction:
+      'Speak like an authentic native Taiwanese Mandarin speaker with soft, natural Taiwan intonation, warm everyday phrasing, and lively streamer energy.',
+  },
+  'vi-VN': {
+    lang: 'vi-VN',
+    instruction:
+      'Speak like an authentic native Vietnamese speaker with accurate tones, punchy conversational rhythm, and natural gaming stream excitement.',
+  },
+  'fil-PH': {
+    lang: 'fil-PH',
+    instruction:
+      'Speak like an authentic native Filipino speaker from the Philippines (Tagalog / Taglish gamer style) with warm expressive intonation and natural humor.',
+  },
+  'te-IN': {
+    lang: 'te-IN',
+    instruction:
+      'Speak like an authentic native Telugu speaker from Andhra/Telangana with natural energetic Telugu cadence and expressive everyday gaming emotion.',
+  },
+  'mr-IN': {
+    lang: 'mr-IN',
+    instruction:
+      'Speak like an authentic native Marathi speaker from Maharashtra with punchy natural Marathi intonation and lively local streamer rhythm.',
+  },
+  'pa-IN': {
+    lang: 'pa-IN',
+    instruction:
+      'Speak like an authentic native Punjabi speaker with bold, joyful, punchy Punjabi rhythm and high-spirited everyday gamer energy.',
+  },
+  'as-IN': {
+    lang: 'as-IN',
+    instruction:
+      'Speak like an authentic native Assamese speaker from Assam with soft, warm Assamese pronunciation and natural conversational flow.',
+  },
+  'mni-IN': {
+    lang: 'mni-IN',
+    instruction:
+      'Speak like an authentic native Manipuri (Meitei) speaker from Manipur with natural Northeast Indian tonal cadence, gentle warmth, and clear articulation.',
+  },
+  'kn-IN': {
+    lang: 'kn-IN',
+    instruction:
+      'Speak like an authentic native Kannada speaker from Karnataka with crisp natural Kannada rhythm and friendly gamer expression.',
+  },
+  'ml-IN': {
+    lang: 'ml-IN',
+    instruction:
+      'Speak like an authentic native Malayalam speaker from Kerala with natural lively Malayalam cadence and warm conversational humor.',
+  },
+  'bho-IN': {
+    lang: 'hi-IN',
+    instruction:
+      'Speak like an authentic native Bhojpuri speaker from Bihar / Eastern UP with bold, playful Bhojpuri accent, earthy rhythm, and high-energy friendly banter.',
+  },
+  'sa-IN': {
+    lang: 'sa-IN',
+    instruction:
+      'Speak in clear, dignified classical Sanskrit pronunciation with crisp natural syllable stress and expressive spoken delivery—strictly spoken, NOT chanting or singing.',
+  },
+  'ar-SA': {
+    lang: 'ar-SA',
+    instruction:
+      'Speak like an authentic native Arabic speaker with rich expressive conversational intonation and lively modern gamer warmth.',
+  },
+  'pt-BR': {
+    lang: 'pt-BR',
+    instruction:
+      'Speak like an authentic native Portuguese speaker with lively, expressive Brazilian/Portuguese cadence and warm streamer excitement.',
+  },
+  'ru-RU': {
+    lang: 'ru-RU',
+    instruction:
+      'Speak like an authentic native Russian speaker with crisp natural Russian intonation, grounded charisma, and expressive gaming energy.',
+  },
 };
 
 const TTS_PRESET_PROFILES: Record<string, { voice: string; style: string }> = {
+  noob: {
+    voice: 'Puck',
+    style:
+      'Clumsy, lovable beginner host chatting nervously on stream. Slightly hesitant pauses, genuine confusion, endearing humor. Pure spoken speech, never singing.',
+  },
+  playful: {
+    voice: 'Kore',
+    style:
+      'Breezy, teasing, witty Just Chatting host laughing easily and keeping banter light and charming. Natural conversational speech, never singing.',
+  },
+  romantic: {
+    voice: 'Zephyr',
+    style:
+      'Warm, affectionate, gentle late-night Just Chatting voice. Soft intimate cadence, heartfelt warmth, relaxed breathy pauses. Spoken dialogue only.',
+  },
+  veryRomantic: {
+    voice: 'Zephyr',
+    style:
+      'Deeply tender, velvety, intensely romantic late-night voice. Slow unhurried delivery, soft emotional pauses, genuine warmth and closeness. Purely spoken, never singing.',
+  },
+  cunning: {
+    voice: 'Charon',
+    style:
+      'Slick, clever, mischievous strategist with a knowing smile in the voice. Controlled measured pace, sharp sly emphasis, subtle intrigue. Spoken only.',
+  },
+  stunning: {
+    voice: 'Kore',
+    style:
+      'Poised, magnetic, effortlessly captivating Just Chatting host. Smooth confident cadence, polished charisma, warm commanding allure. Spoken dialogue only.',
+  },
+  authoritative: {
+    voice: 'Fenrir',
+    style:
+      'Commanding, grounded, decisive leader speaking with firm clarity and unshakable presence. Deliberate pauses, strong resonance, natural authority.',
+  },
   hypeGamer: {
     voice: 'Puck',
     style:
@@ -468,6 +600,40 @@ async function startServer() {
     }
   });
 
+  const MAX_TTS_CACHE_ITEMS = 48;
+  const MAX_TTS_CACHE_BYTES = 3 * 1024 * 1024;
+  const ttsWavCache = new Map<string, { audioBase64: string; model: string; bytes: number }>();
+  const modelCooldownUntil = new Map<string, number>();
+
+  function parseRetryMs(message: string): number {
+    const match = message.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/i);
+    if (!match) return 10 * 60 * 1000;
+    const h = Number(match[1] || 0);
+    const m = Number(match[2] || 0);
+    const s = Number(match[3] || 0);
+    const totalMs = (h * 3600 + m * 60 + s) * 1000;
+    if (totalMs <= 0) return 10 * 60 * 1000;
+    return Math.min(totalMs, 60 * 60 * 1000);
+  }
+
+  function isRateLimitError(err: unknown): { limited: boolean; msg: string; retryText: string } {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    const status = (err as { status?: number })?.status;
+    const limited = status === 429 || /\b429\b|rate limit|RESOURCE_EXHAUSTED/i.test(msg);
+    const retryMatch = msg.match(/retry in\s+([0-9hms]+)/i);
+    return { limited, msg, retryText: retryMatch ? retryMatch[1] : '' };
+  }
+
+  function storeTtsWavCache(key: string, audioBase64: string, model: string) {
+    const approxBytes = Math.floor(audioBase64.length * 0.75);
+    if (approxBytes === 0 || approxBytes > MAX_TTS_CACHE_BYTES) return;
+    if (ttsWavCache.size >= MAX_TTS_CACHE_ITEMS) {
+      const oldest = ttsWavCache.keys().next().value;
+      if (oldest !== undefined) ttsWavCache.delete(oldest);
+    }
+    ttsWavCache.set(key, { audioBase64, model, bytes: approxBytes });
+  }
+
   app.post('/api/tts', async (req, res) => {
     if (!audioAi) {
       res.status(503).json({
@@ -477,28 +643,29 @@ async function startServer() {
       return;
     }
 
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const body = req.body as Record<string, unknown> | undefined;
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (text.length < 1 || text.length > 800) {
       res.status(400).json({ error: 'Text must be between 1 and 800 characters.' });
       return;
     }
 
     const accentKey =
-      typeof req.body?.accent === 'string' && req.body.accent in TTS_ACCENT_PROFILES
-        ? req.body.accent
+      typeof body?.accent === 'string' && body.accent in TTS_ACCENT_PROFILES
+        ? body.accent
         : 'en-US';
     const presetKey =
-      typeof req.body?.preset === 'string' && req.body.preset in TTS_PRESET_PROFILES
-        ? req.body.preset
+      typeof body?.preset === 'string' && body.preset in TTS_PRESET_PROFILES
+        ? body.preset
         : 'hypeGamer';
-    const genderKey = ['female', 'male', 'neutral'].includes(req.body?.gender)
-      ? (req.body.gender as 'female' | 'male' | 'neutral')
+    const genderKey = ['female', 'male', 'neutral'].includes(String(body?.gender))
+      ? (body?.gender as 'female' | 'male' | 'neutral')
       : 'neutral';
-    const ageKey = ['child', 'teen', 'youngAdult', 'adult', 'senior'].includes(req.body?.ageGroup)
-      ? (req.body.ageGroup as 'child' | 'teen' | 'youngAdult' | 'adult' | 'senior')
+    const ageKey = ['child', 'teen', 'youngAdult', 'adult', 'senior'].includes(String(body?.ageGroup))
+      ? (body?.ageGroup as 'child' | 'teen' | 'youngAdult' | 'adult' | 'senior')
       : 'youngAdult';
 
-    const rawMood = req.body?.mood as
+    const rawMood = body?.mood as
       | { happiness?: unknown; anger?: unknown; sadness?: unknown; surprise?: unknown }
       | undefined;
     const happiness = clamp(rawMood?.happiness, 0, 100, 0);
@@ -511,6 +678,13 @@ async function startServer() {
     if (anger >= 55) moodHints.push('passionate, fired up, annoyed competitive energy');
     if (sadness >= 55) moodHints.push('disappointed, heavy-hearted, deflated sighing tone');
     if (surprise >= 55) moodHints.push('stunned, shocked, wide-eyed surprise');
+    const moodBucket =
+      [
+        happiness >= 60 ? 'H' : '',
+        anger >= 55 ? 'A' : '',
+        sadness >= 55 ? 'S' : '',
+        surprise >= 55 ? 'U' : '',
+      ].join('') || 'N';
     const moodClause =
       moodHints.length > 0
         ? `Current emotional state: ${moodHints.join(', ')}.`
@@ -533,76 +707,158 @@ async function startServer() {
           ? 'male'
           : 'androgynous gender-neutral';
 
-    // Select the closest base voice matching both gender and preset persona
     let selectedVoice = preset.voice;
     if (genderKey === 'female') {
-      selectedVoice = ['arcaneMage', 'cozyStory', 'echoSpirit', 'chillStreamer', 'alien'].includes(presetKey)
+      selectedVoice = [
+        'romantic',
+        'veryRomantic',
+        'arcaneMage',
+        'cozyStory',
+        'echoSpirit',
+        'chillStreamer',
+        'alien',
+      ].includes(presetKey)
         ? 'Zephyr'
         : 'Kore';
     } else if (genderKey === 'male') {
-      selectedVoice = ['arcaneMage', 'narratorEpic', 'monster'].includes(presetKey)
+      selectedVoice = ['arcaneMage', 'narratorEpic', 'monster', 'cunning', 'veryRomantic'].includes(presetKey)
         ? 'Charon'
-        : ['proEsports', 'radio', 'robotic'].includes(presetKey)
+        : ['proEsports', 'radio', 'robotic', 'authoritative'].includes(presetKey)
           ? 'Fenrir'
           : 'Puck';
     }
 
+    // Restored exact 11:37 rich style prompt to lock native accent, gender, age, persona & prevent singing.
     const stylePrompt = [
       `Speaker profile: ${genderLabel} voice sounding like ${ageDescriptions[ageKey]}.`,
       preset.style,
       accent.instruction,
       moodClause,
-      'IMPORTANT: Read aloud purely as natural spoken speech like a real person talking live on a gaming stream. Do NOT sing, do NOT add musical pitch contours, do NOT stretch vowels into melodies.',
+      'IMPORTANT: Read aloud purely as natural spoken speech like a real person talking live on a gaming or Just Chatting stream. Do NOT sing, do NOT add musical pitch contours, do NOT stretch vowels into melodies.',
     ].join(' ');
 
-    try {
-      const interaction = await audioAi.interactions.create({
-        model: 'gemini-3.8-flash-tts',
-        input: [
-          {
-            type: 'text',
-            text,
-            annotations: [
-              {
-                type: 'speech_metadata',
-                style: stylePrompt,
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [
-            {
-              language: accent.lang,
-              voice: selectedVoice,
-            },
-          ],
-        },
-        store: false,
-      });
-
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
-        res.status(502).json({ error: 'The TTS model returned no audio data.' });
-        return;
-      }
-
+    const cacheKey = `v2|${presetKey}|${accentKey}|${genderKey}|${ageKey}|${moodBucket}|${text}`;
+    const cached = ttsWavCache.get(cacheKey);
+    if (cached) {
       res.json({
         mimeType: 'audio/wav',
-        audioBase64: audio.data,
+        audioBase64: cached.audioBase64,
         accent: accentKey,
         preset: presetKey,
         gender: genderKey,
         ageGroup: ageKey,
+        model: cached.model,
+        cached: true,
       });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'TTS generation failed.';
-      console.error('Error in /api/tts:', msg);
-      res.status(502).json({
-        error: 'Native AI voice generation failed. Using browser fallback.',
-      });
+      return;
     }
+
+    const formatRetryDuration = (ms: number): string => {
+      const totalSec = Math.max(1, Math.ceil(ms / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      if (h > 0) return m > 0 ? `${h}h${m}m` : `${h}h`;
+      if (m > 0) return s > 0 ? `${m}m${s}s` : `${m}m`;
+      return `${s}s`;
+    };
+
+    // Try the exact 11:37 flagship model first; only fall back to lite if flagship hits 429.
+    const now = Date.now();
+    const candidates = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
+    let lastRateLimitRetry = '';
+    let lastRateLimitRetryMs = 0;
+    let minRemainingCooldownMs = Infinity;
+    let allRateLimited = true;
+    let lastErrMsg = '';
+
+    for (const model of candidates) {
+      const blockedUntil = modelCooldownUntil.get(model) ?? 0;
+      if (now < blockedUntil) {
+        minRemainingCooldownMs = Math.min(minRemainingCooldownMs, blockedUntil - now);
+        continue;
+      }
+      allRateLimited = false;
+      try {
+        const interaction = await audioAi.interactions.create({
+          model,
+          input: [
+            {
+              type: 'text',
+              text,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: stylePrompt,
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [
+              {
+                language: accent.lang,
+                voice: selectedVoice,
+              },
+            ],
+          },
+          store: false,
+        });
+
+        const audio = interaction.output_audio;
+        if (!audio?.data) {
+          lastErrMsg = 'The TTS model returned no audio data.';
+          continue;
+        }
+
+        storeTtsWavCache(cacheKey, audio.data, model);
+        res.json({
+          mimeType: 'audio/wav',
+          audioBase64: audio.data,
+          accent: accentKey,
+          preset: presetKey,
+          gender: genderKey,
+          ageGroup: ageKey,
+          model,
+        });
+        return;
+      } catch (err: unknown) {
+        const info = isRateLimitError(err);
+        lastErrMsg = info.msg;
+        if (info.limited) {
+          const retryMs = parseRetryMs(info.msg);
+          modelCooldownUntil.set(model, Date.now() + retryMs);
+          minRemainingCooldownMs = Math.min(minRemainingCooldownMs, retryMs);
+          lastRateLimitRetryMs = Math.max(lastRateLimitRetryMs, retryMs);
+          if (info.retryText) lastRateLimitRetry = info.retryText;
+          console.warn(`Rate limit in /api/tts (${model}):`, info.msg);
+          allRateLimited = true;
+          continue;
+        }
+        console.error(`Error in /api/tts (${model}):`, info.msg);
+        break;
+      }
+    }
+
+    if (allRateLimited) {
+      const effectiveRetryMs = Number.isFinite(minRemainingCooldownMs)
+        ? Math.max(1000, Math.round(minRemainingCooldownMs))
+        : lastRateLimitRetryMs;
+      const effectiveRetryText =
+        lastRateLimitRetry || (effectiveRetryMs > 0 ? formatRetryDuration(effectiveRetryMs) : '');
+      res.status(429).json({
+        code: 'RATE_LIMIT',
+        retryAfter: effectiveRetryText || undefined,
+        retryAfterMs: effectiveRetryMs > 0 ? effectiveRetryMs : undefined,
+        error: `Daily Free Tier limit reached (10 requests/day) for Gemini native voices${effectiveRetryText ? `. Resets in ${effectiveRetryText}` : ''}. Upgrade your key in Settings > Secrets for unlimited native accents, gender, age & emotions.`,
+      });
+      return;
+    }
+
+    res.status(502).json({
+      error: lastErrMsg || 'Native AI voice generation failed. Using temporary browser voice.',
+    });
   });
 
   // --- Direct RTMP/RTMPS live stream relay (YouTube, Twitch, Kick, Custom RTMP) ---
