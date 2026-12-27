@@ -15,10 +15,17 @@
     padding: 0;
     overflow: hidden;
     font-family: var(--font-sans);
-    background-color: #10131a;
+    background-color: transparent;
     color: #eef1f6;
     -webkit-font-smoothing: antialiased;
   }
+}
+
+html.obs-transparent-mode,
+html.obs-transparent-mode body,
+html.obs-transparent-mode #root {
+  background: transparent !important;
+  background-color: rgba(0, 0, 0, 0) !important;
 }
 
 /* Transparent canvas checkerboard preview for OBS Alpha mode */

@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  X,
   Mic,
   MicOff,
   Video,
@@ -19,7 +18,6 @@ import {
   Bell,
   UserPlus,
   Heart,
-  Cast,
   BookOpen,
   Reply,
   Eye,
@@ -27,10 +25,17 @@ import {
   Square,
   SkipForward,
   Trash2,
+  Upload,
+  Play,
+  RotateCcw,
 } from 'lucide-react';
+import { FloatingPanel } from './FloatingPanel';
 import type {
+  AsmrSoundPreset,
   CameraPreset,
   ChatMessage,
+  EmoteCustomConfig,
+  EmoteCustomizationMap,
   EmoteType,
   ExpressionAction,
   LiveBroadcastTarget,
@@ -43,7 +48,15 @@ import type {
   VTuberCharacter,
 } from '../types/vtuber';
 import {
-  LIVE_BROADCAST_TARGETS,
+  ASMR_SOUND_PRESETS,
+  DEFAULT_EMOTE_ASMR,
+  DEFAULT_EMOTE_LABELS,
+  DEFAULT_EMOTE_VIEWER_TEXT,
+  asmrEngine,
+  readAudioFileAsDataUrl,
+  readImageAsResizedPng,
+} from '../utils/asmrEngine';
+import {
   PRIORITY_MODES,
   STAGE_THEMES,
   STREAM_PLATFORMS,
@@ -81,6 +94,12 @@ interface LiveStreamPanelProps {
   onToggleWelcomeEnabled: () => void;
   calloutsEnabled: boolean;
   onToggleCalloutsEnabled: () => void;
+  emoteConfigs: EmoteCustomizationMap;
+  onUpdateEmoteConfig: (emote: EmoteType, patch: Partial<EmoteCustomConfig> | null) => void;
+  emoteAsmrEnabled: boolean;
+  onToggleEmoteAsmrEnabled: () => void;
+  emoteAsmrVolume: number;
+  onChangeEmoteAsmrVolume: (val: number) => void;
   // Priority Queue
   priorityMode: SpeechPriorityMode;
   onChangePriorityMode: (mode: SpeechPriorityMode) => void;
@@ -152,15 +171,6 @@ interface LiveStreamPanelProps {
 const SAMPLE_STORY =
   'Late at night, the squad crept into the glowing ruin. One wrong step and the guardian woke up with a deafening roar! Everyone screamed on comms, dodged the shockwave by a pixel, and landed the final hit right before the timer hit zero. Chat went absolutely wild!';
 
-function formatDuration(totalSec: number): string {
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  const secs = totalSec % 60;
-  const mm = String(mins).padStart(2, '0');
-  const ss = String(secs).padStart(2, '0');
-  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
 export function LiveStreamPanel(props: LiveStreamPanelProps) {
   const { open, tab, character } = props;
 
@@ -170,14 +180,8 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
   const [recentShoutouts, setRecentShoutouts] = useState<
     Array<{ id: string; name: string; emote: EmoteType; platform: StreamPlatform }>
   >([]);
-
-  // Go Live state (stream key kept in memory only — never written to localStorage!)
-  const [liveTarget, setLiveTarget] = useState<LiveBroadcastTarget>('youtube');
-  const [ingestUrl, setIngestUrl] = useState(LIVE_BROADCAST_TARGETS[0].defaultIngest);
-  const [streamKey, setStreamKey] = useState('');
-  const [showKey, setShowKey] = useState(false);
-  const [liveQuality, setLiveQuality] = useState<'720p30' | '1080p30' | '720p60'>('720p30');
-  const [liveIncludeMic, setLiveIncludeMic] = useState(true);
+  const [designEmote, setDesignEmote] = useState<EmoteType>('like');
+  const [emoteUploadError, setEmoteUploadError] = useState<string | null>(null);
 
   // Story & Reply state
   const [storyText, setStoryText] = useState(SAMPLE_STORY);
@@ -189,42 +193,71 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
   const [manualText, setManualText] = useState('');
   const [manualPlatform, setManualPlatform] = useState<ChatMessage['platform']>('local');
   const [copiedObs, setCopiedObs] = useState(false);
+  const [urlChecking, setUrlChecking] = useState(false);
+  const [urlCheckResult, setUrlCheckResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   if (!open) return null;
 
   const tabs: { id: StreamTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'controls', label: 'Live', icon: Radio },
-    { id: 'goLive', label: 'Go Live', icon: Cast },
     { id: 'engage', label: 'Welcome', icon: Sparkles },
     { id: 'speak', label: 'Story', icon: BookOpen },
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'export', label: 'Export', icon: Download },
   ];
 
-  const handleSelectTarget = (next: LiveBroadcastTarget) => {
-    setLiveTarget(next);
-    const meta = LIVE_BROADCAST_TARGETS.find((t) => t.value === next);
-    if (meta && meta.defaultIngest) setIngestUrl(meta.defaultIngest);
-    else if (next === 'custom') setIngestUrl('');
-  };
-
-  const handleStartLive = () => {
-    const fps = liveQuality === '720p60' ? 60 : 30;
-    const bitrateKbps = liveQuality === '1080p30' ? 4500 : liveQuality === '720p60' ? 4000 : 2500;
-    void props.onStartLiveBroadcast({
-      target: liveTarget,
-      ingestUrl,
-      streamKey,
-      fps,
-      bitrateKbps,
-      includeMic: liveIncludeMic,
-    });
-  };
-
   const handleCopyObs = () => {
     navigator.clipboard?.writeText(props.obsUrl).catch(() => undefined);
     setCopiedObs(true);
     window.setTimeout(() => setCopiedObs(false), 1800);
+  };
+
+  const handleVerifyObsUrl = async () => {
+    setUrlChecking(true);
+    setUrlCheckResult(null);
+    try {
+      const pageRes = await fetch(props.obsUrl, { method: 'GET' });
+      if (!pageRes.ok) {
+        setUrlCheckResult({ ok: false, msg: `URL returned HTTP ${pageRes.status}.` });
+        return;
+      }
+      const sseCheck = new AbortController();
+      const t = window.setTimeout(() => sseCheck.abort(), 2500);
+      try {
+        const syncRes = await fetch('/api/obs-sync/events', {
+          method: 'GET',
+          signal: sseCheck.signal,
+        });
+        window.clearTimeout(t);
+        const contentType = syncRes.headers.get('content-type') || '';
+        if (syncRes.ok && contentType.includes('text/event-stream')) {
+          sseCheck.abort();
+          setUrlCheckResult({
+            ok: true,
+            msg: `Live URL OK (${props.stageTheme}) — real-time OBS sync active.`,
+          });
+        } else {
+          setUrlCheckResult({
+            ok: false,
+            msg: 'Page loaded, but live sync stream did not respond as SSE.',
+          });
+        }
+      } catch (err) {
+        window.clearTimeout(t);
+        if (err instanceof Error && err.name === 'AbortError') {
+          setUrlCheckResult({
+            ok: true,
+            msg: `Live URL OK (${props.stageTheme}) — ready to paste in OBS.`,
+          });
+        } else {
+          setUrlCheckResult({ ok: false, msg: 'Live sync check failed.' });
+        }
+      }
+    } catch {
+      setUrlCheckResult({ ok: false, msg: 'Could not reach the streaming URL.' });
+    } finally {
+      setUrlChecking(false);
+    }
   };
 
   const triggerShoutout = (emote: EmoteType, nameOverride?: string, platformOverride?: StreamPlatform) => {
@@ -242,39 +275,20 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
   const platformLabel = (p: StreamPlatform) =>
     STREAM_PLATFORMS.find((item) => item.value === p)?.label ?? p;
 
-  const activeTargetMeta = LIVE_BROADCAST_TARGETS.find((t) => t.value === liveTarget);
-
   const exportChannelName = props.twitchChannel.trim() || 'kairo-stage';
 
   return (
-    <aside
-      aria-label="Live Stream Control Panel"
-      className="fixed top-16 right-4 bottom-4 z-30 w-[min(372px,92vw)] flex flex-col rounded-xl bg-[#0e121b]/88 border border-white/15 shadow-2xl overflow-hidden text-slate-100"
+    <FloatingPanel
+      storageKey="kairo_panel_stream_v1"
+      title="Live Stream"
+      subtitle={`${character.name} · Stage & Stream Deck`}
+      ariaLabel="Live Stream Control Panel"
+      defaultSide="right"
+      width={372}
+      onClose={props.onClose}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-white truncate">Live Broadcast</span>
-            {props.liveSession.status === 'live' && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-600 text-[10px] font-mono font-semibold text-white">
-                LIVE {formatDuration(props.liveSession.seconds)}
-              </span>
-            )}
-          </div>
-          <div className="text-[11px] text-slate-300 truncate">{character.name} · Stage & Stream Deck</div>
-        </div>
-        <button
-          onClick={props.onClose}
-          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-          aria-label="Close Live Stream Panel"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* 6 Clear Tabs */}
-      <div className="grid grid-cols-6 gap-0.5 p-1.5 border-b border-white/10 bg-black/25">
+      {/* 5 Clean Tabs */}
+      <div className="grid grid-cols-5 gap-0.5 p-1.5 border-b border-white/10 bg-black/25">
         {tabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -582,161 +596,7 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
           </>
         )}
 
-        {/* 2. GO LIVE TAB (Direct YouTube, Twitch, Kick, OBS, Custom RTMP) */}
-        {tab === 'goLive' && (
-          <div className="space-y-3.5">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold text-white">Stream Directly to Platforms</div>
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Push live video directly to YouTube, Twitch, Kick, or Custom RTMP—or drop the transparent feed into OBS / Streamlabs.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5">
-              {LIVE_BROADCAST_TARGETS.map((t) => (
-                <button
-                  key={t.value}
-                  type="button"
-                  onClick={() => handleSelectTarget(t.value)}
-                  disabled={props.liveSession.status === 'live'}
-                  className={`py-2 px-2 rounded-lg text-[11px] font-medium border cursor-pointer disabled:opacity-60 transition-colors ${
-                    liveTarget === t.value
-                      ? 'bg-amber-500/20 border-amber-400 text-white font-semibold'
-                      : 'bg-white/[0.04] border-white/10 text-slate-300 hover:bg-white/10'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-
-            {liveTarget === 'obs' ? (
-              <div className="space-y-2.5 p-3 rounded-xl bg-white/[0.04] border border-white/12">
-                <div className="text-xs font-semibold text-white">OBS / Streamlabs Browser Source</div>
-                <p className="text-[11px] text-slate-300 leading-snug">
-                  Add a <strong className="text-white">Browser</strong> source at <span className="font-mono text-white">1920×1080</span> and paste this URL for a clean transparent overlay.
-                </p>
-                <div className="flex items-center gap-1.5 p-2 rounded bg-black/45 border border-white/10">
-                  <code className="flex-1 text-[10px] font-mono text-amber-300 truncate">{props.obsUrl}</code>
-                  <button
-                    onClick={handleCopyObs}
-                    className="p-1.5 rounded bg-white/12 hover:bg-white/22 text-white cursor-pointer"
-                    aria-label="Copy OBS URL"
-                  >
-                    {copiedObs ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    onClick={() => props.onChangeTheme('green')}
-                    className="py-1.5 rounded bg-emerald-700/70 hover:bg-emerald-600 text-[11px] text-white cursor-pointer"
-                  >
-                    Chroma Green
-                  </button>
-                  <button
-                    onClick={() => props.onChangeTheme('blue')}
-                    className="py-1.5 rounded bg-blue-700/70 hover:bg-blue-600 text-[11px] text-white cursor-pointer"
-                  >
-                    Chroma Blue
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2.5 p-3 rounded-xl bg-white/[0.04] border border-white/12">
-                <div className="space-y-1">
-                  <label className="text-[11px] text-slate-300">Ingest URL (RTMP / RTMPS)</label>
-                  <input
-                    value={ingestUrl}
-                    onChange={(e) => setIngestUrl(e.target.value)}
-                    disabled={props.liveSession.status === 'live'}
-                    placeholder="rtmp://..."
-                    className="w-full rounded bg-black/50 border border-white/15 px-2.5 py-1.5 text-[11px] font-mono text-white outline-none focus:border-amber-400 disabled:opacity-60"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] text-slate-300">Stream Key (kept in memory only)</label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type={showKey ? 'text' : 'password'}
-                      value={streamKey}
-                      onChange={(e) => setStreamKey(e.target.value)}
-                      disabled={props.liveSession.status === 'live'}
-                      placeholder="Paste your stream key"
-                      className="flex-1 rounded bg-black/50 border border-white/15 px-2.5 py-1.5 text-[11px] font-mono text-white outline-none focus:border-amber-400 disabled:opacity-60"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowKey((v) => !v)}
-                      className="p-1.5 rounded bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
-                      aria-label={showKey ? 'Hide stream key' : 'Show stream key'}
-                    >
-                      {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <select
-                    value={liveQuality}
-                    onChange={(e) => setLiveQuality(e.target.value as '720p30' | '1080p30' | '720p60')}
-                    disabled={props.liveSession.status === 'live'}
-                    className="rounded bg-black/50 border border-white/15 px-2 py-1 text-[11px] text-white outline-none"
-                  >
-                    <option value="720p30">720p · 30 fps (2.5 Mbps)</option>
-                    <option value="1080p30">1080p · 30 fps (4.5 Mbps)</option>
-                    <option value="720p60">720p · 60 fps (4.0 Mbps)</option>
-                  </select>
-                  <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={liveIncludeMic}
-                      onChange={(e) => setLiveIncludeMic(e.target.checked)}
-                      disabled={props.liveSession.status === 'live'}
-                      className="accent-amber-500"
-                    />
-                    Mic Audio
-                  </label>
-                </div>
-
-                {props.liveSession.status === 'live' ? (
-                  <button
-                    onClick={() => void props.onStopLiveBroadcast()}
-                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    Stop Live Stream ({formatDuration(props.liveSession.seconds)})
-                  </button>
-                ) : (
-                  <button
-                    disabled={!ingestUrl.trim() || !streamKey.trim() || props.liveSession.status === 'connecting'}
-                    onClick={handleStartLive}
-                    className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-xs font-semibold text-slate-950 cursor-pointer"
-                  >
-                    <Cast className="w-3.5 h-3.5" />
-                    {props.liveSession.status === 'connecting' ? 'Connecting…' : `Go Live on ${activeTargetMeta?.label}`}
-                  </button>
-                )}
-
-                {props.liveSession.status === 'live' && (
-                  <div className="text-[10px] text-emerald-300 font-mono flex justify-between">
-                    <span>Relay active → {props.liveSession.target.toUpperCase()}</span>
-                    <span>{(props.liveSession.bytesSent / 1024 / 1024).toFixed(2)} MB sent</span>
-                  </div>
-                )}
-                {props.liveSession.error && (
-                  <p className="text-[11px] text-rose-400 break-words">{props.liveSession.error}</p>
-                )}
-                <p className="text-[10px] text-slate-400 leading-snug">{activeTargetMeta?.helpHint}</p>
-                <p className="text-[10px] text-slate-500 leading-snug">
-                  Stream keys are never saved to browser storage or logs. For multi-streaming to YT + Twitch + Kick simultaneously, use OBS or Restream Custom RTMP.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 3. WELCOME / ENGAGE TAB (Like / Sub / Follow + Platform Name!) */}
+        {/* 2. WELCOME / ENGAGE TAB (Like / Sub / Follow + Platform Name!) */}
         {tab === 'engage' && (
           <div className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
@@ -855,6 +715,271 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                 </div>
               </div>
             )}
+
+            {/* Emote ASMR Master Controls (always plays even when character voice is muted) */}
+            <div className="space-y-2 pt-2.5 border-t border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-white">Emote ASMR Sounds</div>
+                  <div className="text-[10px] text-slate-400 leading-snug">
+                    Always plays on Like / Sub / Follow / Cheer / Heart—even if character voice is muted.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={props.onToggleEmoteAsmrEnabled}
+                  className={`px-2 py-1 rounded text-[10px] font-semibold shrink-0 cursor-pointer ${
+                    props.emoteAsmrEnabled ? 'bg-sky-500 text-slate-950' : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  {props.emoteAsmrEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+              <div className="flex items-center gap-2 text-[10px] text-slate-300">
+                <span>Volume</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={props.emoteAsmrVolume}
+                  onChange={(e) => props.onChangeEmoteAsmrVolume(Number(e.target.value))}
+                  className="studio-slider flex-1"
+                />
+                <span className="font-mono tabular-nums text-white w-8 text-right">
+                  {Math.round(props.emoteAsmrVolume * 100)}%
+                </span>
+              </div>
+            </div>
+
+            {/* Custom Emote Design Studio (keeps defaults intact) */}
+            {(() => {
+              const emoteList: { id: EmoteType; label: string }[] = [
+                { id: 'like', label: 'Like' },
+                { id: 'subscribe', label: 'Sub' },
+                { id: 'follow', label: 'Follow' },
+                { id: 'cheer', label: 'Cheer' },
+                { id: 'heart', label: 'Heart' },
+              ];
+              const cfg = props.emoteConfigs[designEmote] ?? {};
+              const activeAsmr = cfg.asmrPreset ?? DEFAULT_EMOTE_ASMR[designEmote];
+
+              return (
+                <div className="space-y-2.5 p-2.5 rounded-xl bg-black/35 border border-white/10">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-white">
+                      Emote Design & Custom Text
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => props.onUpdateEmoteConfig(designEmote, null)}
+                      className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-amber-300 cursor-pointer"
+                      title="Reset this emote back to default design"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Default
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-1">
+                    {emoteList.map((e) => (
+                      <button
+                        key={e.id}
+                        type="button"
+                        onClick={() => {
+                          setDesignEmote(e.id);
+                          setEmoteUploadError(null);
+                        }}
+                        className={`py-1 rounded text-[10px] font-medium cursor-pointer ${
+                          designEmote === e.id
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-white/8 text-slate-300 hover:bg-white/16'
+                        }`}
+                      >
+                        {e.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Custom Image Upload + Preview */}
+                  <div className="flex items-center gap-2">
+                    <div className="w-11 h-11 rounded-lg bg-white/5 border border-white/15 flex items-center justify-center overflow-hidden shrink-0">
+                      {cfg.customImageDataUrl ? (
+                        <img
+                          src={cfg.customImageDataUrl}
+                          alt={`Custom ${designEmote} emote`}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <span className="text-[9px] text-slate-400 text-center leading-tight px-1">
+                          Default
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white/12 hover:bg-white/22 text-[10px] font-medium text-white cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        Upload Custom Emote Image
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setEmoteUploadError(null);
+                            void readImageAsResizedPng(file, 192)
+                              .then((dataUrl) => {
+                                props.onUpdateEmoteConfig(designEmote, {
+                                  customImageDataUrl: dataUrl,
+                                });
+                              })
+                              .catch((err: unknown) => {
+                                setEmoteUploadError(
+                                  err instanceof Error ? err.message : 'Image upload failed.'
+                                );
+                              });
+                          }}
+                        />
+                      </label>
+                      {cfg.customImageDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateEmoteConfig(designEmote, {
+                              customImageDataUrl: undefined,
+                            })
+                          }
+                          className="block text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                        >
+                          Remove image (keep default)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Short Label + Custom Viewer Text */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <label className="text-[10px] text-slate-300 shrink-0 w-16">Badge Text</label>
+                      <input
+                        value={cfg.label ?? ''}
+                        maxLength={12}
+                        onChange={(e) =>
+                          props.onUpdateEmoteConfig(designEmote, { label: e.target.value })
+                        }
+                        placeholder={DEFAULT_EMOTE_LABELS[designEmote]}
+                        className="flex-1 rounded bg-black/50 border border-white/15 px-2 py-1 text-[11px] text-white outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="space-y-0.5">
+                      <label className="text-[10px] text-slate-300">
+                        Viewer Callout Writing{' '}
+                        <span className="text-slate-500">({`{name}`}, {`{platform}`})</span>
+                      </label>
+                      <input
+                        value={cfg.viewerMessage ?? ''}
+                        maxLength={90}
+                        onChange={(e) =>
+                          props.onUpdateEmoteConfig(designEmote, { viewerMessage: e.target.value })
+                        }
+                        placeholder={DEFAULT_EMOTE_VIEWER_TEXT[designEmote]}
+                        className="w-full rounded bg-black/50 border border-white/15 px-2 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="space-y-0.5">
+                      <label className="text-[10px] text-slate-300">
+                        Spoken Shoutout (when Voice is ON)
+                      </label>
+                      <input
+                        value={cfg.spokenLine ?? ''}
+                        maxLength={140}
+                        onChange={(e) =>
+                          props.onUpdateEmoteConfig(designEmote, { spokenLine: e.target.value })
+                        }
+                        placeholder="Leave blank for default shoutout"
+                        className="w-full rounded bg-black/50 border border-white/15 px-2 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Per-Emote ASMR Sound */}
+                  <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                    <div className="text-[10px] font-medium text-slate-200">
+                      ASMR Sound for <span className="capitalize text-amber-300">{designEmote}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={activeAsmr}
+                        onChange={(e) => {
+                          const preset = e.target.value as AsmrSoundPreset;
+                          props.onUpdateEmoteConfig(designEmote, { asmrPreset: preset });
+                          if (preset !== 'none' && (preset !== 'custom' || cfg.customAsmrDataUrl)) {
+                            asmrEngine.playPreset(preset, props.emoteAsmrVolume, cfg.customAsmrDataUrl);
+                          }
+                        }}
+                        className="flex-1 min-w-0 rounded bg-black/50 border border-white/15 px-2 py-1 text-[10px] text-white outline-none focus:border-amber-400"
+                      >
+                        {ASMR_SOUND_PRESETS.map((p) => (
+                          <option key={p.value} value={p.value}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          asmrEngine.playPreset(activeAsmr, props.emoteAsmrVolume, cfg.customAsmrDataUrl)
+                        }
+                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                        title="Preview emote ASMR sound"
+                      >
+                        <Play className="w-3 h-3" />
+                      </button>
+                      <label
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] text-slate-200 cursor-pointer shrink-0"
+                        title="Upload custom short ASMR audio clip"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <input
+                          type="file"
+                          accept="audio/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setEmoteUploadError(null);
+                            void readAudioFileAsDataUrl(file)
+                              .then((dataUrl) => {
+                                props.onUpdateEmoteConfig(designEmote, {
+                                  asmrPreset: 'custom',
+                                  customAsmrDataUrl: dataUrl,
+                                  customAsmrName: file.name.slice(0, 32),
+                                });
+                                asmrEngine.playPreset('custom', props.emoteAsmrVolume, dataUrl);
+                              })
+                              .catch((err: unknown) => {
+                                setEmoteUploadError(
+                                  err instanceof Error ? err.message : 'Audio upload failed.'
+                                );
+                              });
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {cfg.customAsmrName && (
+                      <div className="text-[9px] text-emerald-300 truncate">
+                        Uploaded audio: {cfg.customAsmrName}
+                      </div>
+                    )}
+                    {emoteUploadError && (
+                      <p className="text-[10px] text-rose-400">{emoteUploadError}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1241,17 +1366,41 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
             </div>
 
             <div className="space-y-1.5 pt-2 border-t border-white/10">
-              <div className="text-[11px] font-semibold text-white">OBS Transparent URL</div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-white">
+                  Streaming Studio URL ({STAGE_THEMES.find((t) => t.value === props.stageTheme)?.label ?? props.stageTheme})
+                </span>
+                <button
+                  type="button"
+                  disabled={urlChecking}
+                  onClick={() => void handleVerifyObsUrl()}
+                  className="text-[10px] font-medium text-amber-400 hover:text-amber-300 disabled:opacity-50 cursor-pointer"
+                >
+                  {urlChecking ? 'Checking…' : 'Check URL'}
+                </button>
+              </div>
               <div className="flex items-center gap-1.5 p-2 rounded bg-black/45 border border-white/10">
                 <code className="flex-1 text-[10px] font-mono text-amber-300 truncate">{props.obsUrl}</code>
                 <button
                   onClick={handleCopyObs}
                   className="p-1 rounded bg-white/12 hover:bg-white/22 text-white cursor-pointer"
-                  aria-label="Copy OBS URL"
+                  aria-label="Copy Streaming Studio URL"
                 >
                   {copiedObs ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 </button>
               </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                URL updates automatically with your selected Stage Background above. Paste into OBS / Streamlabs Browser Source (1920×1080).
+              </p>
+              {urlCheckResult && (
+                <p
+                  className={`text-[10px] leading-snug ${
+                    urlCheckResult.ok ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {urlCheckResult.msg}
+                </p>
+              )}
             </div>
 
             <div className="space-y-2 pt-2 border-t border-white/10">
@@ -1293,6 +1442,6 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
           </div>
         )}
       </div>
-    </aside>
+    </FloatingPanel>
   );
 }

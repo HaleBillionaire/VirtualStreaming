@@ -12,6 +12,17 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        var p = new URLSearchParams(window.location.search);
+        var isObs = p.get('obs') === '1' || p.get('obs') === 'true';
+        var bg = p.get('bg');
+        if ((isObs && (!bg || bg === 'transparent')) || bg === 'transparent') {
+          document.documentElement.classList.add('obs-transparent-mode');
+          document.documentElement.style.background = 'transparent';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

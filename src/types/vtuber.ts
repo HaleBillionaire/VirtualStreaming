@@ -68,6 +68,38 @@ export type ExpressionAction =
 
 export type EmoteType = 'like' | 'subscribe' | 'follow' | 'cheer' | 'heart';
 
+export type AsmrSoundPreset =
+  | 'none'
+  | 'softChime'
+  | 'whisperBrush'
+  | 'woodenTap'
+  | 'crinkleSpark'
+  | 'crystalPurr'
+  | 'bubblePop'
+  | 'catBell'
+  | 'pixelBeep'
+  | 'custom';
+
+export interface CharacterAsmrConfig {
+  enabled: boolean;
+  preset: AsmrSoundPreset;
+  volume: number; // 0 to 1
+  customAudioDataUrl?: string;
+  customAudioName?: string;
+}
+
+export interface EmoteCustomConfig {
+  customImageDataUrl?: string;
+  label?: string;
+  viewerMessage?: string; // supports {name} and {platform}
+  spokenLine?: string;    // optional spoken text when character voice is ON
+  asmrPreset?: AsmrSoundPreset;
+  customAsmrDataUrl?: string;
+  customAsmrName?: string;
+}
+
+export type EmoteCustomizationMap = Partial<Record<EmoteType, EmoteCustomConfig>>;
+
 export type VoiceAccent =
   | 'en-US'
   | 'en-GB'
@@ -147,13 +179,14 @@ export type StreamPlatform = 'youtube' | 'twitch' | 'kick' | 'facebook' | 'insta
 
 export type ChannelScope = 'global' | 'dedicated';
 
-export type BadgePlacement = 'above' | 'side';
+export type BadgePlacement = 'above' | 'topLeft' | 'topRight' | 'sideLeft' | 'side' | 'feet';
 
 export interface CharacterChannelBinding {
   mode: ChannelScope;
   platform: StreamPlatform;
   handle: string;
   placement: BadgePlacement;
+  customLogoDataUrl?: string;
 }
 
 export type CalloutKind =
@@ -261,6 +294,7 @@ export interface VTuberCharacter {
   appearance: CharacterAppearance;
   mood: MoodState;
   voice: VoiceConfig;
+  asmr?: CharacterAsmrConfig;
   channel?: CharacterChannelBinding;
   greeting: string;
 }
@@ -283,6 +317,6 @@ export interface HotkeyBinding {
 }
 
 export type StudioTab = 'store' | 'create' | 'body' | 'hairDress' | 'voice';
-export type StreamTab = 'controls' | 'goLive' | 'engage' | 'speak' | 'chat' | 'export';
+export type StreamTab = 'controls' | 'engage' | 'speak' | 'chat' | 'export';
 
 export type CameraPreset = 'front' | 'closeup' | 'wide' | 'side';

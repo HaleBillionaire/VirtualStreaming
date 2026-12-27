@@ -5,15 +5,18 @@ import {
   Eye,
   EyeOff,
   ShoppingBag,
-  Cast,
 } from 'lucide-react';
 import type {
+  BadgePlacement,
   BodyProportions,
   CalloutKind,
   CameraPreset,
   CharacterAppearance,
+  CharacterAsmrConfig,
   CharacterChannelBinding,
   ChatMessage,
+  EmoteCustomConfig,
+  EmoteCustomizationMap,
   EmoteType,
   ExpressionAction,
   LiveBroadcastTarget,
@@ -59,10 +62,78 @@ import {
 import { VoiceModulatorEngine } from './utils/voiceModulator';
 import { MicSpeechCapture } from './utils/micSpeechReply';
 import { getCharacterToggleHotkey, matchesHotkey } from './utils/hotkeys';
+import {
+  ASMR_SOUND_PRESETS,
+  asmrEngine,
+  getDefaultCharacterAsmr,
+  isSafeAudioDataUrl,
+  isSafeImageDataUrl,
+} from './utils/asmrEngine';
 
 const STORAGE_KEY_CHARS = 'kairo_stage_characters_v3';
 const STORAGE_KEY_THEME = 'kairo_stage_theme_v1';
 const STORAGE_KEY_CALLOUTS = 'kairo_stage_callouts_v1';
+const STORAGE_KEY_EMOTES = 'kairo_stage_emotes_v1';
+const STORAGE_KEY_EMOTE_ASMR = 'kairo_stage_emote_asmr_v1';
+
+const VALID_ASMR_PRESETS = new Set(ASMR_SOUND_PRESETS.map((p) => p.value));
+const VALID_EMOTES: EmoteType[] = ['like', 'subscribe', 'follow', 'cheer', 'heart'];
+
+function sanitizeEmoteConfigs(raw: unknown): EmoteCustomizationMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: EmoteCustomizationMap = {};
+  for (const emote of VALID_EMOTES) {
+    const entry = src[emote];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const e = entry as Partial<EmoteCustomConfig>;
+    const clean: EmoteCustomConfig = {};
+    if (isSafeImageDataUrl(e.customImageDataUrl)) clean.customImageDataUrl = e.customImageDataUrl;
+    if (typeof e.label === 'string' && e.label.trim()) clean.label = e.label.trim().slice(0, 12);
+    if (typeof e.viewerMessage === 'string' && e.viewerMessage.trim()) {
+      clean.viewerMessage = e.viewerMessage.trim().slice(0, 90);
+    }
+    if (typeof e.spokenLine === 'string' && e.spokenLine.trim()) {
+      clean.spokenLine = e.spokenLine.trim().slice(0, 140);
+    }
+    if (e.asmrPreset && VALID_ASMR_PRESETS.has(e.asmrPreset)) clean.asmrPreset = e.asmrPreset;
+    if (isSafeAudioDataUrl(e.customAsmrDataUrl)) clean.customAsmrDataUrl = e.customAsmrDataUrl;
+    if (typeof e.customAsmrName === 'string' && e.customAsmrName.trim()) {
+      clean.customAsmrName = e.customAsmrName.trim().slice(0, 32);
+    }
+    if (Object.keys(clean).length > 0) out[emote] = clean;
+  }
+  return out;
+}
+
+function loadInitialEmoteConfigs(): EmoteCustomizationMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_EMOTES);
+    if (raw) return sanitizeEmoteConfigs(JSON.parse(raw));
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function loadInitialEmoteAsmrPrefs(): { enabled: boolean; volume: number } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_EMOTE_ASMR);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { enabled?: boolean; volume?: number };
+      return {
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+        volume:
+          typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+            ? Math.max(0, Math.min(1, parsed.volume))
+            : 0.55,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { enabled: true, volume: 0.55 };
+}
 
 function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberCharacter {
   const fallback = DEFAULT_CHARACTERS[idx % DEFAULT_CHARACTERS.length];
@@ -135,8 +206,36 @@ function normalizeCharacter(raw: Partial<VTuberCharacter>, idx: number): VTuberC
         ? (raw.channel?.platform as StreamPlatform)
         : 'youtube',
       handle: typeof raw.channel?.handle === 'string' ? raw.channel.handle.slice(0, 28) : '',
-      placement: raw.channel?.placement === 'side' ? 'side' : 'above',
+      placement: (['above', 'topLeft', 'topRight', 'sideLeft', 'side', 'feet'] as BadgePlacement[]).includes(
+        raw.channel?.placement as BadgePlacement
+      )
+        ? (raw.channel?.placement as BadgePlacement)
+        : 'above',
+      customLogoDataUrl:
+        typeof raw.channel?.customLogoDataUrl === 'string' &&
+        raw.channel.customLogoDataUrl.length <= 250_000 &&
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/.test(raw.channel.customLogoDataUrl)
+          ? raw.channel.customLogoDataUrl
+          : undefined,
     },
+    asmr: (() => {
+      const def = getDefaultCharacterAsmr(raw.id || fallback.id, idx);
+      const r = raw.asmr;
+      if (!r || typeof r !== 'object') return def;
+      return {
+        enabled: typeof r.enabled === 'boolean' ? r.enabled : def.enabled,
+        preset: r.preset && VALID_ASMR_PRESETS.has(r.preset) ? r.preset : def.preset,
+        volume:
+          typeof r.volume === 'number' && Number.isFinite(r.volume)
+            ? Math.max(0, Math.min(1, r.volume))
+            : def.volume,
+        customAudioDataUrl: isSafeAudioDataUrl(r.customAudioDataUrl)
+          ? r.customAudioDataUrl
+          : undefined,
+        customAudioName:
+          typeof r.customAudioName === 'string' ? r.customAudioName.slice(0, 32) : undefined,
+      };
+    })(),
     toggleHotkey: typeof raw.toggleHotkey === 'string' ? raw.toggleHotkey : undefined,
   };
 }
@@ -226,6 +325,19 @@ export default function App() {
   const [voiceStatusNote, setVoiceStatusNote] = useState<string | null>(null);
   const [savingWav, setSavingWav] = useState(false);
   const [localTtsConfig, setLocalTtsConfig] = useState<LocalTtsConfig>(() => loadLocalTtsConfig());
+  const [emoteConfigs, setEmoteConfigs] = useState<EmoteCustomizationMap>(loadInitialEmoteConfigs);
+  const [emoteAsmrEnabled, setEmoteAsmrEnabled] = useState<boolean>(
+    () => loadInitialEmoteAsmrPrefs().enabled
+  );
+  const [emoteAsmrVolume, setEmoteAsmrVolume] = useState<number>(
+    () => loadInitialEmoteAsmrPrefs().volume
+  );
+  const emoteConfigsRef = useRef(emoteConfigs);
+  emoteConfigsRef.current = emoteConfigs;
+  const emoteAsmrEnabledRef = useRef(emoteAsmrEnabled);
+  emoteAsmrEnabledRef.current = emoteAsmrEnabled;
+  const emoteAsmrVolumeRef = useRef(emoteAsmrVolume);
+  emoteAsmrVolumeRef.current = emoteAsmrVolume;
 
   // Live Chat (Twitch + YouTube + Local)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
@@ -316,9 +428,18 @@ export default function App() {
   );
 
   const obsUrl = useMemo(() => {
-    if (typeof window === 'undefined') return 'http://localhost:3000/?obs=1&bg=transparent';
-    return `${window.location.origin}/?obs=1&bg=transparent`;
-  }, []);
+    if (typeof window === 'undefined') return `http://localhost:3000/?obs=1&bg=${stageTheme}`;
+    return `${window.location.origin}/?obs=1&bg=${stageTheme}`;
+  }, [stageTheme]);
+
+  // Ensure <html> stays strictly alpha-zero transparent in OBS transparent mode
+  useEffect(() => {
+    const isTransparentObs = obsParams.isObsMode && stageTheme === 'transparent';
+    document.documentElement.classList.toggle('obs-transparent-mode', isTransparentObs);
+    return () => {
+      document.documentElement.classList.remove('obs-transparent-mode');
+    };
+  }, [obsParams.isObsMode, stageTheme]);
 
   // Persist characters, theme & callouts locally (never overwrite from OBS mirror!)
   useEffect(() => {
@@ -348,6 +469,27 @@ export default function App() {
     }
   }, [calloutsEnabled, obsParams.isObsMode]);
 
+  useEffect(() => {
+    if (obsParams.isObsMode) return;
+    try {
+      localStorage.setItem(STORAGE_KEY_EMOTES, JSON.stringify(emoteConfigs));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [emoteConfigs, obsParams.isObsMode]);
+
+  useEffect(() => {
+    if (obsParams.isObsMode) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEY_EMOTE_ASMR,
+        JSON.stringify({ enabled: emoteAsmrEnabled, volume: emoteAsmrVolume })
+      );
+    } catch {
+      // ignore
+    }
+  }, [emoteAsmrEnabled, emoteAsmrVolume, obsParams.isObsMode]);
+
   const emitObsEvent = useCallback(
     (type: string, payload: unknown) => {
       if (obsParams.isObsMode) return;
@@ -374,12 +516,13 @@ export default function App() {
           cameraPreset,
           stageTheme,
           calloutsEnabled,
+          emoteConfigs,
           transforms,
         }),
       }).catch(() => undefined);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [characters, activeCharacterId, cameraPreset, stageTheme, calloutsEnabled, obsParams.isObsMode]);
+  }, [characters, activeCharacterId, cameraPreset, stageTheme, calloutsEnabled, emoteConfigs, obsParams.isObsMode]);
 
   // Control window -> OBS live WASD movement & lip-sync pulse streaming (only sends when changed!)
   useEffect(() => {
@@ -423,6 +566,7 @@ export default function App() {
             cameraPreset?: CameraPreset;
             stageTheme?: StageTheme;
             calloutsEnabled?: boolean;
+            emoteConfigs?: EmoteCustomizationMap;
             transforms?: Record<string, { x: number; y: number; z: number; yaw: number }>;
           };
           if (Array.isArray(p.characters) && p.characters.length > 0) {
@@ -439,6 +583,9 @@ export default function App() {
           }
           if (typeof p.calloutsEnabled === 'boolean') {
             setCalloutsEnabled(p.calloutsEnabled);
+          }
+          if (p.emoteConfigs) {
+            setEmoteConfigs(sanitizeEmoteConfigs(p.emoteConfigs));
           }
           if (p.transforms) {
             stageRef.current?.applyRemoteTransforms(p.transforms);
@@ -591,6 +738,7 @@ export default function App() {
           if (!char) return;
           currentSourceRef.current = 'manual';
           setCurrentSpeechSource('manual');
+          asmrEngine.playCharacterAsmr(char.asmr, char.voice.enabled !== false);
           void speechRef.current.speak(char.id, clean, char.voice, char.mood, () => {
             startNextQueuedSpeech();
           });
@@ -1025,6 +1173,42 @@ export default function App() {
     );
   }, []);
 
+  const updateActiveAsmr = useCallback((patch: Partial<CharacterAsmrConfig>) => {
+    setCharacters((prev) =>
+      prev.map((c, idx) =>
+        c.id === activeCharIdRef.current
+          ? {
+              ...c,
+              asmr: {
+                ...(c.asmr ?? getDefaultCharacterAsmr(c.id, idx)),
+                ...patch,
+              },
+            }
+          : c
+      )
+    );
+  }, []);
+
+  const updateEmoteConfig = useCallback(
+    (emote: EmoteType, patch: Partial<EmoteCustomConfig> | null) => {
+      setEmoteConfigs((prev) => {
+        if (patch === null) {
+          const next = { ...prev };
+          delete next[emote];
+          return next;
+        }
+        return {
+          ...prev,
+          [emote]: {
+            ...(prev[emote] ?? {}),
+            ...patch,
+          },
+        };
+      });
+    },
+    []
+  );
+
   const updateActiveChannel = useCallback((patch: Partial<CharacterChannelBinding>) => {
     setCharacters((prev) =>
       prev.map((c) =>
@@ -1150,6 +1334,11 @@ export default function App() {
   const triggerAction = useCallback(
     (action: ExpressionAction) => {
       const charId = activeCharIdRef.current;
+      const char = charactersRef.current.find((c) => c.id === charId);
+      if (char) {
+        // Respect voice mute: character's own ASMR is muted when character voice is OFF
+        asmrEngine.playCharacterAsmr(char.asmr, char.voice.enabled !== false);
+      }
       stageRef.current?.triggerAction(charId, action);
       emitObsEvent('action', { charId, action });
     },
@@ -1180,14 +1369,26 @@ export default function App() {
         cheer: 'cheer',
         heart: 'jump',
       };
+      const customEmote = emoteConfigsRef.current[emote];
       const count = cleanName ? 12 : 9;
       stageRef.current?.triggerAction(charId, actionMap[emote]);
       stageRef.current?.spawnEmotes(charId, emote, count);
       emitObsEvent('action', { charId, action: actionMap[emote] });
       emitObsEvent('emote', { charId, emote, count });
 
+      // Always play emote ASMR cue (Like/Sub/Follow/Cheer/Heart) EVEN if character voice is OFF/muted!
+      if (!obsParams.isObsMode && emoteAsmrEnabledRef.current) {
+        asmrEngine.playEmoteAsmr(emote, customEmote, emoteAsmrVolumeRef.current);
+      }
+
+      const platLabelText = platform ? platNames[platform] ?? platform : 'live stream';
+      const applyTokens = (tpl: string) =>
+        tpl
+          .replace(/\{name\}/gi, cleanName || 'everyone')
+          .replace(/\{platform\}/gi, platLabelText);
+
       const calloutAuthor = cleanName || 'Welcome Crew';
-      const calloutText = cleanName
+      const defaultCalloutText = cleanName
         ? emote === 'like'
           ? `Thanks for the like${platPhrase}!`
           : emote === 'subscribe'
@@ -1206,13 +1407,16 @@ export default function App() {
               : emote === 'heart'
                 ? 'Big love to everyone watching live!'
                 : 'Woohoo! Let’s celebrate in chat!';
+      const calloutText = customEmote?.viewerMessage?.trim()
+        ? applyTokens(customEmote.viewerMessage.trim())
+        : defaultCalloutText;
       emitCallout(charId, calloutAuthor, calloutText, emote, platform);
 
       if (!welcomeEnabledRef.current && cleanName) {
         return;
       }
 
-      const line = cleanName
+      const defaultLine = cleanName
         ? emote === 'like'
           ? `Yo ${cleanName}! Huge thanks for liking${platPhrase}! Welcome to the squad!`
           : emote === 'subscribe'
@@ -1231,10 +1435,13 @@ export default function App() {
               : emote === 'heart'
                 ? 'Sending love to everyone watching live!'
                 : 'Woohoo! Let’s celebrate together in chat!';
+      const line = customEmote?.spokenLine?.trim()
+        ? applyTokens(customEmote.spokenLine.trim())
+        : defaultLine;
 
       speakText(charId, line, 'engage');
     },
-    [speakText, resolveCharacterForPlatform, emitObsEvent, emitCallout]
+    [speakText, resolveCharacterForPlatform, emitObsEvent, emitCallout, obsParams.isObsMode]
   );
 
   const cycleActiveCharacter = useCallback(() => {
@@ -1254,7 +1461,14 @@ export default function App() {
 
   const toggleCharacterOnStage = useCallback((id: string) => {
     setCharacters((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, onStage: !c.onStage } : c))
+      prev.map((c) => {
+        if (c.id !== id) return c;
+        const nextOnStage = !c.onStage;
+        if (nextOnStage) {
+          asmrEngine.playCharacterAsmr(c.asmr, c.voice.enabled !== false);
+        }
+        return { ...c, onStage: nextOnStage };
+      })
     );
   }, []);
 
@@ -1671,6 +1885,7 @@ export default function App() {
           speakingCharacterId={speakingCharacterId}
           speechPulseRef={speechPulseRef}
           controlsEnabled={!hudHidden}
+          emoteConfigs={emoteConfigs}
         />
       </div>
 
@@ -1694,27 +1909,11 @@ export default function App() {
             <button
               onClick={() => setStreamOpen((v) => !v)}
               className={`flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                streamOpen && streamTab !== 'goLive' ? 'text-amber-400' : ''
+                streamOpen ? 'text-amber-400' : ''
               }`}
             >
               <Radio className="w-3.5 h-3.5" />
               Live Stream
-            </button>
-            <button
-              onClick={() => {
-                setStreamTab('goLive');
-                setStreamOpen(true);
-              }}
-              className={`flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                liveSession.status === 'live'
-                  ? 'text-rose-400 font-semibold'
-                  : streamOpen && streamTab === 'goLive'
-                    ? 'text-amber-400'
-                    : ''
-              }`}
-            >
-              <Cast className="w-3.5 h-3.5" />
-              {liveSession.status === 'live' ? 'LIVE' : 'Go Live'}
             </button>
             <button
               onClick={() => setHelpOpen(true)}
@@ -1783,6 +1982,7 @@ export default function App() {
           onUpdateAppearance={updateActiveAppearance}
           onUpdateProportions={updateActiveProportions}
           onUpdateVoice={updateActiveVoice}
+          onUpdateAsmr={updateActiveAsmr}
           onUpdateChannel={updateActiveChannel}
           onSaveVoiceProfile={handleSaveVoiceProfile}
           onSpawnFromKit={handleSpawnFromKit}
@@ -1858,6 +2058,12 @@ export default function App() {
           onToggleWelcomeEnabled={() => setWelcomeEnabled((v) => !v)}
           calloutsEnabled={calloutsEnabled}
           onToggleCalloutsEnabled={() => setCalloutsEnabled((v) => !v)}
+          emoteConfigs={emoteConfigs}
+          onUpdateEmoteConfig={updateEmoteConfig}
+          emoteAsmrEnabled={emoteAsmrEnabled}
+          onToggleEmoteAsmrEnabled={() => setEmoteAsmrEnabled((v) => !v)}
+          emoteAsmrVolume={emoteAsmrVolume}
+          onChangeEmoteAsmrVolume={setEmoteAsmrVolume}
           priorityMode={priorityMode}
           onChangePriorityMode={setPriorityMode}
           queueCount={queueCount}

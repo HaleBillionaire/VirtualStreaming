@@ -438,7 +438,10 @@ export function createRuneFurTexture(baseHex: string, runeHex: string): THREE.Ca
 /**
  * Glowing crystal floating emote sprite texture for Like, Subscribe, Follow, Cheer, and Heart bursts!
  */
-export function createEmoteTexture(emote: EmoteType): THREE.CanvasTexture {
+export function createEmoteTexture(
+  emote: EmoteType,
+  custom?: import('../types/vtuber').EmoteCustomConfig
+): THREE.CanvasTexture {
   const size = 192;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -454,45 +457,115 @@ export function createEmoteTexture(emote: EmoteType): THREE.CanvasTexture {
     heart: { fill: '#db2777', edge: '#fbcfe8', glow: '#f472b6', symbol: '❤️', label: 'LOVE' },
   };
   const pal = palette[emote];
-
-  ctx.clearRect(0, 0, size, size);
-
-  // Outer crystal diamond aura
-  ctx.save();
-  ctx.shadowColor = pal.glow;
-  ctx.shadowBlur = 22;
-  ctx.beginPath();
-  ctx.moveTo(c, 18);
-  ctx.lineTo(size - 24, c);
-  ctx.lineTo(c, size - 18);
-  ctx.lineTo(24, c);
-  ctx.closePath();
-
-  const grad = ctx.createLinearGradient(0, 18, 0, size - 18);
-  grad.addColorStop(0, pal.edge);
-  grad.addColorStop(0.45, pal.fill);
-  grad.addColorStop(1, '#0f172a');
-  ctx.fillStyle = grad;
-  ctx.globalAlpha = 0.92;
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = pal.edge;
-  ctx.stroke();
-  ctx.restore();
-
-  // Crisp emoji icon + short label
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = 'bold 64px sans-serif';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(pal.symbol, c, c - 10);
-
-  ctx.font = 'bold 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillStyle = pal.edge;
-  ctx.fillText(pal.label, c, c + 44);
+  const labelText = (custom?.label?.trim() || pal.label).slice(0, 12).toUpperCase();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+
+  const drawDefault = () => {
+    ctx.clearRect(0, 0, size, size);
+
+    // Outer crystal diamond aura
+    ctx.save();
+    ctx.shadowColor = pal.glow;
+    ctx.shadowBlur = 22;
+    ctx.beginPath();
+    ctx.moveTo(c, 18);
+    ctx.lineTo(size - 24, c);
+    ctx.lineTo(c, size - 18);
+    ctx.lineTo(24, c);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, 18, 0, size - 18);
+    grad.addColorStop(0, pal.edge);
+    grad.addColorStop(0.45, pal.fill);
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
+    ctx.globalAlpha = 0.92;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = pal.edge;
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp emoji icon + short label
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 64px sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(pal.symbol, c, c - 10);
+
+    ctx.font = 'bold 24px "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = pal.edge;
+    ctx.fillText(labelText, c, c + 44, 120);
+    tex.needsUpdate = true;
+  };
+
+  const drawCustomImage = (img: HTMLImageElement) => {
+    ctx.clearRect(0, 0, size, size);
+    const hasLabel = labelText.length > 0;
+    const box = hasLabel ? 124 : 150;
+    const cy = hasLabel ? 76 : c;
+
+    ctx.save();
+    ctx.shadowColor = pal.glow;
+    ctx.shadowBlur = 18;
+    drawRoundedRect(ctx, c - box / 2, cy - box / 2, box, box, 26);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRect(ctx, c - box / 2, cy - box / 2, box, box, 26);
+    ctx.clip();
+    const scale = Math.min(box / img.width, box / img.height);
+    const dw = img.width * scale;
+    const dh = img.height * scale;
+    ctx.drawImage(img, c - dw / 2, cy - dh / 2, dw, dh);
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRect(ctx, c - box / 2, cy - box / 2, box, box, 26);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = pal.edge;
+    ctx.stroke();
+    ctx.restore();
+
+    if (hasLabel) {
+      ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(labelText).width;
+      const pw = Math.min(size - 16, Math.max(84, tw + 26));
+      const ph = 34;
+      const px = c - pw / 2;
+      const py = 144;
+      ctx.save();
+      drawRoundedRect(ctx, px, py, pw, ph, 17);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.86)';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = pal.edge;
+      ctx.stroke();
+      ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(labelText, c, py + ph / 2 + 1, pw - 18);
+    }
+    tex.needsUpdate = true;
+  };
+
+  drawDefault();
+
+  if (
+    custom?.customImageDataUrl &&
+    custom.customImageDataUrl.length <= 280_000 &&
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/.test(custom.customImageDataUrl)
+  ) {
+    const img = new Image();
+    img.onload = () => drawCustomImage(img);
+    img.src = custom.customImageDataUrl;
+  }
+
   return tex;
 }
 
@@ -630,11 +703,12 @@ function drawPlatformLogo(
 }
 
 /**
- * Floating swaying channel badge texture: platform logo on top + readable handle pill below.
+ * Floating swaying channel badge texture: platform logo (or user-uploaded custom logo) on top + readable handle pill below.
  */
 export function createChannelBadgeTexture(
   platform: import('../types/vtuber').StreamPlatform,
-  handle: string
+  handle: string,
+  customLogoDataUrl?: string
 ): THREE.CanvasTexture {
   const width = 512;
   const height = 272;
@@ -645,45 +719,79 @@ export function createChannelBadgeTexture(
   const meta = PLATFORM_BADGE_META[platform] ?? PLATFORM_BADGE_META.live;
   const cleanHandle = (handle.trim() || meta.label).slice(0, 24);
 
-  ctx.clearRect(0, 0, width, height);
-
-  // Soft radial glow behind the logo
-  const glow = ctx.createRadialGradient(width / 2, 96, 12, width / 2, 96, 110);
-  glow.addColorStop(0, `${meta.color}55`);
-  glow.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, width, height);
-
-  // Vector platform logo
-  drawPlatformLogo(ctx, platform, width / 2, 92, 54);
-
-  // Readable handle plate directly below logo
-  ctx.font = '800 40px "Plus Jakarta Sans", sans-serif';
-  const textWidth = ctx.measureText(cleanHandle).width;
-  const pillW = Math.min(width - 28, Math.max(180, textWidth + 56));
-  const pillH = 66;
-  const pillX = (width - pillW) / 2;
-  const pillY = 176;
-
-  ctx.save();
-  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 33);
-  ctx.fillStyle = 'rgba(10, 14, 24, 0.80)';
-  ctx.shadowColor = meta.color;
-  ctx.shadowBlur = 14;
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = meta.accent;
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(cleanHandle, width / 2, pillY + pillH / 2 + 1, pillW - 36);
-
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+
+  const paintBadge = (customImg?: HTMLImageElement) => {
+    ctx.clearRect(0, 0, width, height);
+
+    // Soft radial glow behind the logo
+    const glow = ctx.createRadialGradient(width / 2, 96, 12, width / 2, 96, 110);
+    glow.addColorStop(0, `${meta.color}55`);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+
+    if (customImg && customImg.width > 0 && customImg.height > 0) {
+      const box = 112;
+      const cx = width / 2;
+      const cy = 92;
+      ctx.save();
+      drawRoundedRect(ctx, cx - box / 2, cy - box / 2, box, box, 26);
+      ctx.clip();
+      const scale = Math.min(box / customImg.width, box / customImg.height);
+      const dw = customImg.width * scale;
+      const dh = customImg.height * scale;
+      ctx.drawImage(customImg, cx - dw / 2, cy - dh / 2, dw, dh);
+      ctx.restore();
+      ctx.save();
+      drawRoundedRect(ctx, cx - box / 2, cy - box / 2, box, box, 26);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = meta.accent;
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      drawPlatformLogo(ctx, platform, width / 2, 92, 54);
+    }
+
+    // Readable handle plate directly below logo
+    ctx.font = '800 40px "Plus Jakarta Sans", sans-serif';
+    const textWidth = ctx.measureText(cleanHandle).width;
+    const pillW = Math.min(width - 28, Math.max(180, textWidth + 56));
+    const pillH = 66;
+    const pillX = (width - pillW) / 2;
+    const pillY = 176;
+
+    ctx.save();
+    drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 33);
+    ctx.fillStyle = 'rgba(10, 14, 24, 0.82)';
+    ctx.shadowColor = meta.color;
+    ctx.shadowBlur = 14;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = meta.accent;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanHandle, width / 2, pillY + pillH / 2 + 1, pillW - 36);
+    tex.needsUpdate = true;
+  };
+
+  paintBadge();
+
+  if (
+    customLogoDataUrl &&
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/.test(customLogoDataUrl)
+  ) {
+    const img = new Image();
+    img.onload = () => paintBadge(img);
+    img.src = customLogoDataUrl;
+  }
+
   return tex;
 }
 

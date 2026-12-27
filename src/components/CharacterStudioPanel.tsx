@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import {
-  X,
   Wand2,
   Cpu,
   Upload,
@@ -24,10 +23,13 @@ import {
   Server,
   Globe,
 } from 'lucide-react';
+import { FloatingPanel } from './FloatingPanel';
 import type {
+  AsmrSoundPreset,
   BadgePlacement,
   BodyProportions,
   CharacterAppearance,
+  CharacterAsmrConfig,
   CharacterChannelBinding,
   StreamPlatform,
   StudioTab,
@@ -37,6 +39,11 @@ import type {
   VoicePresetCategory,
   VTuberCharacter,
 } from '../types/vtuber';
+import {
+  ASMR_SOUND_PRESETS,
+  asmrEngine,
+  readAudioFileAsDataUrl,
+} from '../utils/asmrEngine';
 import { formatHotkeyFromEvent, getCharacterToggleHotkey } from '../utils/hotkeys';
 import {
   ANIMAL_KINDS,
@@ -99,6 +106,7 @@ interface CharacterStudioPanelProps {
   onUpdateAppearance: (patch: Partial<CharacterAppearance>) => void;
   onUpdateProportions: (patch: Partial<BodyProportions>) => void;
   onUpdateVoice: (patch: Partial<VoiceConfig>) => void;
+  onUpdateAsmr: (patch: Partial<CharacterAsmrConfig>) => void;
   onUpdateChannel: (patch: Partial<CharacterChannelBinding>) => void;
   onSaveVoiceProfile: () => void;
   onSpawnFromKit: (kit: StoreCharacterKit) => void;
@@ -223,8 +231,45 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
   const [presetCategory, setPresetCategory] = useState<'all' | VoicePresetCategory>('justChatting');
   const [localTtsTesting, setLocalTtsTesting] = useState(false);
   const [localTtsResult, setLocalTtsResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [asmrError, setAsmrError] = useState<string | null>(null);
+  const asmrFileInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const voiceFileRef = useRef<HTMLInputElement | null>(null);
+  const logoFileRef = useRef<HTMLInputElement | null>(null);
+  const [logoError, setLogoError] = useState<string | null>(null);
+
+  const handleCustomLogoSelect = (file: File) => {
+    setLogoError(null);
+    if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
+      setLogoError('Use a PNG, JPG, WebP, or GIF image.');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setLogoError('Keep logo image under 4 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 192;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, w, h);
+        const pngDataUrl = canvas.toDataURL('image/png');
+        props.onUpdateChannel({ customLogoDataUrl: pngDataUrl });
+      };
+      img.onerror = () => setLogoError('Could not read image.');
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
 
   React.useEffect(() => {
     props.onRebindingChange?.(bindingCharId !== null);
@@ -296,25 +341,15 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
   ];
 
   return (
-    <aside
-      aria-label="Character Studio panel"
-      className="fixed top-16 left-4 bottom-4 z-30 w-[min(372px,92vw)] flex flex-col rounded-xl bg-[#10141e]/92 border border-white/14 shadow-2xl overflow-hidden text-slate-100"
+    <FloatingPanel
+      storageKey="kairo_panel_studio_v1"
+      title="Character Studio"
+      subtitle={`Editing: ${activeCharacter.name}`}
+      ariaLabel="Character Studio panel"
+      defaultSide="left"
+      width={372}
+      onClose={props.onClose}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-white truncate">Character Studio</div>
-          <div className="text-[11px] text-slate-400 truncate">Editing: {activeCharacter.name}</div>
-        </div>
-        <button
-          onClick={props.onClose}
-          className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-          aria-label="Close Character Studio"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
       {/* Tabs */}
       <div className="grid grid-cols-5 gap-1 p-2 border-b border-white/10 bg-black/20">
         {tabs.map(({ id, label, icon: Icon }) => (
@@ -747,7 +782,11 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                         className="w-full rounded bg-black/55 border border-white/15 px-2 py-1 text-[11px] text-white outline-none focus:border-amber-400"
                       >
                         <option value="above">Over Head</option>
-                        <option value="side">Beside Character</option>
+                        <option value="topLeft">Top Left</option>
+                        <option value="topRight">Top Right</option>
+                        <option value="sideLeft">Left Shoulder</option>
+                        <option value="side">Right Shoulder</option>
+                        <option value="feet">Below Feet</option>
                       </select>
                     </label>
                   </div>
@@ -762,6 +801,50 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                       className="w-full rounded bg-black/55 border border-white/15 px-2 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-amber-400"
                     />
                   </label>
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-slate-300">Custom Logo (optional — keeps default if empty)</span>
+                    <input
+                      ref={logoFileRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleCustomLogoSelect(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    <div className="flex items-center gap-1.5">
+                      {activeCharacter.channel?.customLogoDataUrl && (
+                        <img
+                          src={activeCharacter.channel.customLogoDataUrl}
+                          alt="Custom badge logo"
+                          className="w-7 h-7 rounded object-cover border border-white/20 shrink-0 bg-black/40"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => logoFileRef.current?.click()}
+                        className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded bg-white/10 hover:bg-white/18 text-[10px] font-medium text-white cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3" />
+                        {activeCharacter.channel?.customLogoDataUrl ? 'Replace Logo' : 'Upload Custom Logo'}
+                      </button>
+                      {activeCharacter.channel?.customLogoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            props.onUpdateChannel({ customLogoDataUrl: undefined });
+                            setLogoError(null);
+                          }}
+                          className="py-1.5 px-2 rounded bg-white/8 hover:bg-rose-600/70 text-[10px] text-slate-200 hover:text-white cursor-pointer"
+                        >
+                          Default
+                        </button>
+                      )}
+                    </div>
+                    {logoError && <p className="text-[10px] text-rose-400">{logoError}</p>}
+                  </div>
                 </div>
               )}
             </div>
@@ -1051,6 +1134,145 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
                 )}
               </button>
             </div>
+
+            {/* Per-Character Hookable ASMR Sound */}
+            {(() => {
+              const asmrCfg: CharacterAsmrConfig = activeCharacter.asmr ?? {
+                enabled: true,
+                preset: 'softChime',
+                volume: 0.45,
+              };
+              const voiceMuted = activeCharacter.voice.enabled === false;
+              return (
+                <div className="space-y-2 p-2.5 rounded-lg bg-black/35 border border-white/10">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-white truncate">
+                        Character ASMR Sound
+                      </div>
+                      <div className="text-[10px] text-slate-400 leading-snug">
+                        {voiceMuted
+                          ? 'Muted with Voice OFF (emote ASMR still plays).'
+                          : 'Plays softly when this character speaks or reacts.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => props.onUpdateAsmr({ enabled: !asmrCfg.enabled })}
+                      className={`px-2 py-1 rounded text-[10px] font-semibold border shrink-0 cursor-pointer ${
+                        asmrCfg.enabled && !voiceMuted
+                          ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                          : 'bg-white/[0.06] border-white/15 text-slate-400'
+                      }`}
+                    >
+                      {voiceMuted ? 'Muted' : asmrCfg.enabled ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={asmrCfg.preset}
+                      onChange={(e) => {
+                        const preset = e.target.value as AsmrSoundPreset;
+                        props.onUpdateAsmr({ preset, enabled: preset !== 'none' });
+                        if (preset !== 'none' && (preset !== 'custom' || asmrCfg.customAudioDataUrl)) {
+                          asmrEngine.playPreset(preset, asmrCfg.volume, asmrCfg.customAudioDataUrl);
+                        }
+                      }}
+                      className="flex-1 min-w-0 rounded bg-black/50 border border-white/15 px-2 py-1.5 text-[11px] text-white outline-none focus:border-amber-400"
+                    >
+                      {ASMR_SOUND_PRESETS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label} — {p.hint}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        asmrEngine.playPreset(
+                          asmrCfg.preset === 'none' ? 'softChime' : asmrCfg.preset,
+                          asmrCfg.volume,
+                          asmrCfg.customAudioDataUrl
+                        )
+                      }
+                      className="px-2 py-1.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white shrink-0 cursor-pointer"
+                      title="Preview ASMR sound"
+                    >
+                      <Play className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[10px] text-slate-300">
+                    <span>Level</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={asmrCfg.volume}
+                      onChange={(e) => props.onUpdateAsmr({ volume: Number(e.target.value) })}
+                      className="studio-slider flex-1"
+                    />
+                    <span className="font-mono tabular-nums text-white w-8 text-right">
+                      {Math.round(asmrCfg.volume * 100)}%
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={asmrFileInputRef}
+                      type="file"
+                      accept="audio/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setAsmrError(null);
+                        void readAudioFileAsDataUrl(file)
+                          .then((dataUrl) => {
+                            props.onUpdateAsmr({
+                              enabled: true,
+                              preset: 'custom',
+                              customAudioDataUrl: dataUrl,
+                              customAudioName: file.name.slice(0, 32),
+                            });
+                            asmrEngine.playPreset('custom', asmrCfg.volume, dataUrl);
+                          })
+                          .catch((err: unknown) => {
+                            setAsmrError(err instanceof Error ? err.message : 'Upload failed.');
+                          });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => asmrFileInputRef.current?.click()}
+                      className="flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/18 text-[10px] text-slate-200 cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      {asmrCfg.customAudioName ? `Clip: ${asmrCfg.customAudioName}` : 'Upload Custom ASMR'}
+                    </button>
+                    {asmrCfg.customAudioDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateAsmr({
+                            preset: 'softChime',
+                            customAudioDataUrl: undefined,
+                            customAudioName: undefined,
+                          })
+                        }
+                        className="text-[10px] text-slate-400 hover:text-rose-300 cursor-pointer ml-auto"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  {asmrError && <p className="text-[10px] text-rose-400">{asmrError}</p>}
+                </div>
+              );
+            })()}
 
             {/* Native Language & Regional Accent */}
             <div className="space-y-1.5">
@@ -1450,6 +1672,6 @@ export function CharacterStudioPanel(props: CharacterStudioPanelProps) {
           </div>
         )}
       </div>
-    </aside>
+    </FloatingPanel>
   );
 }

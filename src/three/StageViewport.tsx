@@ -6,6 +6,7 @@ import type {
   BadgePlacement,
   CalloutKind,
   CameraPreset,
+  EmoteCustomizationMap,
   EmoteType,
   ExpressionAction,
   StageTheme,
@@ -59,6 +60,7 @@ interface StageViewportProps {
   speakingCharacterId: string | null;
   speechPulseRef: React.MutableRefObject<number>;
   controlsEnabled: boolean;
+  emoteConfigs?: EmoteCustomizationMap;
 }
 
 interface FloatingEmote {
@@ -122,6 +124,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
       speakingCharacterId,
       speechPulseRef,
       controlsEnabled,
+      emoteConfigs,
     },
     ref
   ) {
@@ -133,6 +136,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
     const presetRef = useRef(cameraPreset);
     const speakingIdRef = useRef(speakingCharacterId);
     const controlsEnabledRef = useRef(controlsEnabled);
+    const emoteConfigsRef = useRef(emoteConfigs);
     const onSelectRef = useRef(onSelectCharacter);
 
     charactersRef.current = characters;
@@ -141,6 +145,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
     presetRef.current = cameraPreset;
     speakingIdRef.current = speakingCharacterId;
     controlsEnabledRef.current = controlsEnabled;
+    emoteConfigsRef.current = emoteConfigs;
     onSelectRef.current = onSelectCharacter;
 
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -151,7 +156,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
     const emotesRef = useRef<FloatingEmote[]>([]);
     const calloutsRef = useRef<FloatingCallout[]>([]);
     const channelBadgesRef = useRef<Map<string, ChannelBadgeEntry>>(new Map());
-    const emoteTexturesRef = useRef<Map<EmoteType, THREE.CanvasTexture>>(new Map());
+    const emoteTexturesRef = useRef<Map<string, THREE.CanvasTexture>>(new Map());
     const remoteTargetsRef = useRef<Record<string, CharacterTransformSnapshot>>({});
     const camTransitioningRef = useRef(false);
     const prevPresetRef = useRef(cameraPreset);
@@ -183,10 +188,24 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
         const cz = rig ? rig.root.position.z : 0;
         const startY = rig ? 1.05 * rig.baseScale : 1.05;
 
-        let tex = emoteTexturesRef.current.get(emote);
+        const customCfg = emoteConfigsRef.current?.[emote];
+        const imgSig = customCfg?.customImageDataUrl
+          ? `${customCfg.customImageDataUrl.length}:${customCfg.customImageDataUrl.slice(-24)}`
+          : 'def';
+        const cacheKey = `${emote}|${customCfg?.label ?? ''}|${imgSig}`;
+
+        let tex = emoteTexturesRef.current.get(cacheKey);
         if (!tex) {
-          tex = createEmoteTexture(emote);
-          emoteTexturesRef.current.set(emote, tex);
+          tex = createEmoteTexture(emote, customCfg);
+          emoteTexturesRef.current.set(cacheKey, tex);
+          // Bound cache growth cleanly
+          if (emoteTexturesRef.current.size > 20) {
+            const oldestKey = emoteTexturesRef.current.keys().next().value;
+            if (oldestKey && oldestKey !== cacheKey) {
+              emoteTexturesRef.current.get(oldestKey)?.dispose();
+              emoteTexturesRef.current.delete(oldestKey);
+            }
+          }
         }
 
         for (let i = 0; i < count; i++) {
@@ -479,11 +498,22 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
             scene.add(rig.root);
           }
 
-          // Sync swaying Dedicated Channel Badge (platform logo + readable handle)
+          // Sync swaying Dedicated Channel Badge (platform logo or custom logo + readable handle)
           const ch = c.channel;
           if (ch && ch.mode === 'dedicated') {
-            const placement: BadgePlacement = ch.placement === 'side' ? 'side' : 'above';
-            const badgeHash = `${ch.platform}|${ch.handle.trim()}|${placement}`;
+            const validPlacements: BadgePlacement[] = [
+              'above',
+              'topLeft',
+              'topRight',
+              'sideLeft',
+              'side',
+              'feet',
+            ];
+            const placement: BadgePlacement = validPlacements.includes(ch.placement)
+              ? ch.placement
+              : 'above';
+            const logoKey = ch.customLogoDataUrl ? `${ch.customLogoDataUrl.length}:${ch.customLogoDataUrl.slice(-24)}` : 'default';
+            const badgeHash = `${ch.platform}|${ch.handle.trim()}|${placement}|${logoKey}`;
             const curBadge = badges.get(c.id);
             if (!curBadge || curBadge.hash !== badgeHash) {
               if (curBadge) {
@@ -491,7 +521,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
                 curBadge.sprite.material.dispose();
                 curBadge.texture.dispose();
               }
-              const texture = createChannelBadgeTexture(ch.platform, ch.handle);
+              const texture = createChannelBadgeTexture(ch.platform, ch.handle, ch.customLogoDataUrl);
               const mat = new THREE.SpriteMaterial({
                 map: texture,
                 transparent: true,
@@ -1038,9 +1068,33 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
           const tiltZ = Math.sin(swayPhase) * 0.065;
           if (entry.placement === 'side') {
             entry.sprite.position.set(
-              rig.root.position.x + 0.86 * s + swayX,
+              rig.root.position.x + 0.88 * s + swayX,
               rig.posY + 1.56 * s + bobY,
               rig.root.position.z + 0.16
+            );
+          } else if (entry.placement === 'sideLeft') {
+            entry.sprite.position.set(
+              rig.root.position.x - 0.88 * s + swayX,
+              rig.posY + 1.56 * s + bobY,
+              rig.root.position.z + 0.16
+            );
+          } else if (entry.placement === 'topLeft') {
+            entry.sprite.position.set(
+              rig.root.position.x - 0.72 * s + swayX,
+              rig.posY + 2.24 * s + bobY,
+              rig.root.position.z + 0.14
+            );
+          } else if (entry.placement === 'topRight') {
+            entry.sprite.position.set(
+              rig.root.position.x + 0.72 * s + swayX,
+              rig.posY + 2.24 * s + bobY,
+              rig.root.position.z + 0.14
+            );
+          } else if (entry.placement === 'feet') {
+            entry.sprite.position.set(
+              rig.root.position.x + swayX * 0.6,
+              rig.posY + 0.24 + bobY * 0.45,
+              rig.root.position.z + 0.48
             );
           } else {
             entry.sprite.position.set(
@@ -1049,7 +1103,7 @@ export const StageViewport = forwardRef<StageViewportHandle, StageViewportProps>
               rig.root.position.z + 0.1
             );
           }
-          entry.sprite.material.rotation = tiltZ;
+          entry.sprite.material.rotation = entry.placement === 'feet' ? tiltZ * 0.35 : tiltZ;
         }
 
         // Update translucent flowing callout notes (chats & welcomes)
