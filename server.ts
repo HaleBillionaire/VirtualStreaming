@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import crypto from 'crypto';
@@ -861,6 +862,237 @@ async function startServer() {
     });
   });
 
+  // --- Broadcast-compatible fallback TTS (returns MP3/WAV so Web Audio + OBS Browser Source capture it) ---
+  const MAX_FALLBACK_TTS_CACHE = 64;
+  const fallbackTtsCache = new Map<string, { audioBase64: string; mimeType: string }>();
+
+  function splitTtsChunks(text: string, maxLen = 175): string[] {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (clean.length <= maxLen) return [clean];
+    const chunks: string[] = [];
+    let remaining = clean;
+    while (remaining.length > maxLen) {
+      let cut = remaining.lastIndexOf('. ', maxLen);
+      if (cut < maxLen * 0.4) cut = remaining.lastIndexOf('! ', maxLen);
+      if (cut < maxLen * 0.4) cut = remaining.lastIndexOf('? ', maxLen);
+      if (cut < maxLen * 0.4) cut = remaining.lastIndexOf(', ', maxLen);
+      if (cut < maxLen * 0.4) cut = remaining.lastIndexOf(' ', maxLen);
+      if (cut <= 0) cut = maxLen;
+      chunks.push(remaining.slice(0, cut + 1).trim());
+      remaining = remaining.slice(cut + 1).trim();
+    }
+    if (remaining) chunks.push(remaining);
+    return chunks.slice(0, 6);
+  }
+
+  function mapFallbackLang(raw: string): string {
+    const clean = raw.trim();
+    if (!/^[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?$/.test(clean)) return 'en';
+    const lower = clean.toLowerCase();
+    if (lower === 'en-gb') return 'en-GB';
+    if (lower === 'en-in') return 'en-IN';
+    if (lower === 'zh-tw') return 'zh-TW';
+    if (lower === 'zh-cn') return 'zh-CN';
+    if (lower === 'fil-ph' || lower === 'fil') return 'tl';
+    const prefix = lower.split('-')[0];
+    return prefix || 'en';
+  }
+
+  async function fetchGoogleTranslateTtsChunk(chunk: string, lang: string): Promise<Buffer | null> {
+    const u = new URL('https://translate.google.com/translate_tts');
+    u.searchParams.set('ie', 'UTF-8');
+    u.searchParams.set('client', 'tw-ob');
+    u.searchParams.set('tl', lang);
+    u.searchParams.set('q', chunk);
+    const resp = await fetch(u.toString(), {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return null;
+    const arr = await resp.arrayBuffer();
+    if (arr.byteLength < 128) return null;
+    return Buffer.from(arr);
+  }
+
+  function runBinaryForAudio(cmd: string, args: string[], outPath?: string): Promise<Buffer | null> {
+    return new Promise((resolve) => {
+      const stdoutChunks: Buffer[] = [];
+      let settled = false;
+      const done = (buf: Buffer | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (outPath) {
+          fs.promises.unlink(outPath).catch(() => {});
+        }
+        resolve(buf);
+      };
+      let proc: ChildProcessWithoutNullStreams;
+      try {
+        proc = spawn(cmd, args, { shell: false });
+      } catch {
+        done(null);
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        done(null);
+      }, 6000);
+      if (!outPath) {
+        proc.stdout.on('data', (d: Buffer) => stdoutChunks.push(d));
+      }
+      proc.on('error', () => done(null));
+      proc.on('close', async (code) => {
+        if (code !== 0) {
+          done(null);
+          return;
+        }
+        if (outPath) {
+          try {
+            const fileBuf = await fs.promises.readFile(outPath);
+            done(fileBuf.byteLength > 128 ? fileBuf : null);
+          } catch {
+            done(null);
+          }
+        } else {
+          const joined = Buffer.concat(stdoutChunks);
+          done(joined.byteLength > 128 ? joined : null);
+        }
+      });
+    });
+  }
+
+  async function synthesizeOfflineOsTts(text: string): Promise<{ buf: Buffer; mimeType: string } | null> {
+    const tmpFile = path.join(os.tmpdir(), `kairo-fb-${crypto.randomUUID()}.wav`);
+    if (process.platform === 'darwin') {
+      const buf = await runBinaryForAudio('say', ['-o', tmpFile, '--data-format=LEI16@22050', text], tmpFile);
+      if (buf) return { buf, mimeType: 'audio/wav' };
+    } else if (process.platform === 'win32') {
+      const psScript = [
+        'Add-Type -AssemblyName System.Speech;',
+        '$s = New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+        '$s.SetOutputToWaveFile($env:KAIRO_TTS_OUT);',
+        '$s.Speak($env:KAIRO_TTS_TEXT);',
+        '$s.Dispose();',
+      ].join(' ');
+      const buf = await new Promise<Buffer | null>((resolve) => {
+        let settled = false;
+        const done = (b: Buffer | null) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fs.promises.unlink(tmpFile).catch(() => {});
+          resolve(b);
+        };
+        let proc: ChildProcessWithoutNullStreams;
+        try {
+          proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+            shell: false,
+            env: { ...process.env, KAIRO_TTS_OUT: tmpFile, KAIRO_TTS_TEXT: text },
+          });
+        } catch {
+          done(null);
+          return;
+        }
+        const timer = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          done(null);
+        }, 7000);
+        proc.on('error', () => done(null));
+        proc.on('close', async (code) => {
+          if (code !== 0) {
+            done(null);
+            return;
+          }
+          try {
+            const fileBuf = await fs.promises.readFile(tmpFile);
+            done(fileBuf.byteLength > 128 ? fileBuf : null);
+          } catch {
+            done(null);
+          }
+        });
+      });
+      if (buf) return { buf, mimeType: 'audio/wav' };
+    } else {
+      const espeakNg = await runBinaryForAudio('espeak-ng', ['--stdout', text]);
+      if (espeakNg) return { buf: espeakNg, mimeType: 'audio/wav' };
+      const espeak = await runBinaryForAudio('espeak', ['--stdout', text]);
+      if (espeak) return { buf: espeak, mimeType: 'audio/wav' };
+    }
+    return null;
+  }
+
+  app.post('/api/tts-fallback', async (req, res) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (text.length < 1 || text.length > 800) {
+      res.status(400).json({ error: 'Text must be between 1 and 800 characters.' });
+      return;
+    }
+    const rawLang = typeof body?.lang === 'string' ? body.lang : 'en';
+    const lang = mapFallbackLang(rawLang);
+    const cacheKey = `${lang}|${text}`;
+    const cached = fallbackTtsCache.get(cacheKey);
+    if (cached) {
+      res.json({ audioBase64: cached.audioBase64, mimeType: cached.mimeType, cached: true });
+      return;
+    }
+
+    try {
+      const chunks = splitTtsChunks(text);
+      const buffers: Buffer[] = [];
+      let activeLang = lang;
+      for (const chunk of chunks) {
+        let part = await fetchGoogleTranslateTtsChunk(chunk, activeLang).catch(() => null);
+        if (!part && activeLang !== 'en') {
+          activeLang = activeLang.includes('-') ? activeLang.split('-')[0] : 'en';
+          part = await fetchGoogleTranslateTtsChunk(chunk, activeLang).catch(() => null);
+        }
+        if (!part) {
+          buffers.length = 0;
+          break;
+        }
+        buffers.push(part);
+      }
+
+      let audioBuf: Buffer | null = null;
+      let mimeType = 'audio/mpeg';
+      if (buffers.length > 0) {
+        audioBuf = Buffer.concat(buffers);
+        mimeType = 'audio/mpeg';
+      } else {
+        const offline = await synthesizeOfflineOsTts(text);
+        if (offline) {
+          audioBuf = offline.buf;
+          mimeType = offline.mimeType;
+        }
+      }
+
+      if (!audioBuf || audioBuf.byteLength < 128) {
+        res.status(502).json({ error: 'Fallback audio synthesis unavailable.' });
+        return;
+      }
+
+      const audioBase64 = audioBuf.toString('base64');
+      if (fallbackTtsCache.size >= MAX_FALLBACK_TTS_CACHE) {
+        const oldest = fallbackTtsCache.keys().next().value;
+        if (oldest !== undefined) fallbackTtsCache.delete(oldest);
+      }
+      fallbackTtsCache.set(cacheKey, { audioBase64, mimeType });
+      res.json({ audioBase64, mimeType });
+    } catch {
+      res.status(502).json({ error: 'Fallback audio synthesis failed.' });
+    }
+  });
+
   // --- Direct RTMP/RTMPS live stream relay (YouTube, Twitch, Kick, Custom RTMP) ---
   interface StreamSession {
     id: string;
@@ -1257,6 +1489,10 @@ async function startServer() {
     'resetPositions',
     'transforms',
     'speaking',
+    'audioAsmr',
+    'audioSpeech',
+    'audioFallbackSpeech',
+    'audioStop',
   ]);
 
   app.post('/api/obs-sync/event', (req, res) => {

@@ -6,6 +6,12 @@ export interface AsmrPresetMeta {
   hint: string;
 }
 
+export interface AsmrDispatchPayload {
+  preset: AsmrSoundPreset;
+  volume: number;
+  customAudioDataUrl?: string;
+}
+
 export const ASMR_SOUND_PRESETS: AsmrPresetMeta[] = [
   { value: 'none', label: 'Off / Silent', hint: 'No ASMR sound cue' },
   { value: 'softChime', label: 'Soft Chime', hint: 'Warm celesta bell arpeggio' },
@@ -127,18 +133,38 @@ class AsmrSoundEngine {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private customAudioCache = new Map<string, AudioBuffer>();
+  private shouldPlayLocally: () => boolean = () => true;
+  private onDispatchAsmr?: (payload: AsmrDispatchPayload) => void;
 
-  private getContext(): AudioContext | null {
+  setAudioSyncHooks(hooks: {
+    shouldPlayLocally: () => boolean;
+    onDispatchAsmr?: (payload: AsmrDispatchPayload) => void;
+  }) {
+    this.shouldPlayLocally = hooks.shouldPlayLocally;
+    this.onDispatchAsmr = hooks.onDispatchAsmr;
+  }
+
+  private async ensureRunningContext(): Promise<AudioContext | null> {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       this.ctx = new AC();
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => undefined);
+      try {
+        await this.ctx.resume();
+      } catch {
+        // OBS Chromium may require one interaction or autoplay flag
+      }
     }
     return this.ctx;
+  }
+
+  unlock(): void {
+    void this.ensureRunningContext();
   }
 
   private getPinkNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -187,24 +213,25 @@ class AsmrSoundEngine {
     }
   }
 
-  playPreset(preset: AsmrSoundPreset, volume = 0.45, customAudioDataUrl?: string): void {
-    const vol = Math.max(0, Math.min(1, volume));
-    if (preset === 'none' || vol <= 0.01) return;
-    const ctx = this.getContext();
+  private async playPresetInternal(
+    preset: AsmrSoundPreset,
+    vol: number,
+    customAudioDataUrl?: string
+  ): Promise<void> {
+    const ctx = await this.ensureRunningContext();
     if (!ctx) return;
 
     if (preset === 'custom' && customAudioDataUrl) {
-      void this.playCustomDataUrl(ctx, customAudioDataUrl, vol);
+      await this.playCustomDataUrl(ctx, customAudioDataUrl, vol);
       return;
     }
 
-    const now = ctx.currentTime;
+    const now = ctx.currentTime + 0.01;
     const master = ctx.createGain();
-    master.gain.value = vol * 0.55;
+    master.gain.value = vol * 0.65;
     master.connect(ctx.destination);
 
     if (preset === 'softChime') {
-      // Gentle warm celesta arpeggio (C6 -> E6 -> G6 -> B6)
       [1046.5, 1318.5, 1568, 1975.5].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -219,7 +246,6 @@ class AsmrSoundEngine {
         osc.stop(now + i * 0.065 + 0.7);
       });
     } else if (preset === 'whisperBrush') {
-      // Soft pink-noise stereo mic brush sweep
       const src = ctx.createBufferSource();
       src.buffer = this.getPinkNoiseBuffer(ctx);
       const filter = ctx.createBiquadFilter();
@@ -238,7 +264,6 @@ class AsmrSoundEngine {
       src.start(now);
       src.stop(now + 0.6);
     } else if (preset === 'woodenTap') {
-      // Soft cozy triple bamboo/wood ASMR tap
       [0, 0.11, 0.21].forEach((offset, i) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -255,7 +280,6 @@ class AsmrSoundEngine {
         osc.stop(now + offset + 0.1);
       });
     } else if (preset === 'crinkleSpark') {
-      // Delicate shimmering micro-crinkles + high sparkle
       for (let i = 0; i < 6; i++) {
         const t = now + i * 0.048;
         const src = ctx.createBufferSource();
@@ -285,7 +309,6 @@ class AsmrSoundEngine {
       chime.start(now + 0.12);
       chime.stop(now + 0.6);
     } else if (preset === 'crystalPurr') {
-      // Soft glowing harmonic crystal tone (fifth chord)
       [523.25, 783.99, 1046.5].forEach((freq, idx) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -300,7 +323,6 @@ class AsmrSoundEngine {
         osc.stop(now + 0.76);
       });
     } else if (preset === 'bubblePop') {
-      // Happy soft water drop / bubble pop
       [0, 0.09].forEach((offset, i) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -318,7 +340,6 @@ class AsmrSoundEngine {
         osc.stop(now + offset + 0.16);
       });
     } else if (preset === 'catBell') {
-      // Cozy double collar bell ding-ding
       [0, 0.12].forEach((offset, i) => {
         const f = i === 0 ? 1568 : 1975.5;
         const osc1 = ctx.createOscillator();
@@ -340,7 +361,6 @@ class AsmrSoundEngine {
         osc2.stop(now + offset + 0.4);
       });
     } else if (preset === 'pixelBeep') {
-      // Soft rounded retro sparkle note
       [784, 1046.5].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -355,6 +375,24 @@ class AsmrSoundEngine {
         osc.stop(now + i * 0.075 + 0.2);
       });
     }
+  }
+
+  playPreset(
+    preset: AsmrSoundPreset,
+    volume = 0.45,
+    customAudioDataUrl?: string,
+    options?: { fromRemote?: boolean }
+  ): void {
+    const vol = Math.max(0, Math.min(1, volume));
+    if (preset === 'none' || vol <= 0.01) return;
+
+    const fromRemote = options?.fromRemote === true;
+    if (!fromRemote) {
+      this.onDispatchAsmr?.({ preset, volume: vol, customAudioDataUrl });
+      if (!this.shouldPlayLocally()) return;
+    }
+
+    void this.playPresetInternal(preset, vol, customAudioDataUrl);
   }
 
   playEmoteAsmr(emote: EmoteType, config: EmoteCustomConfig | undefined, masterVolume: number): void {

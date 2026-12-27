@@ -43,6 +43,7 @@ export class CharacterSpeechEngine {
   private generation = 0;
   private activeCharId: string | null = null;
   private wavCache = new Map<string, ArrayBuffer>();
+  private fallbackCache = new Map<string, ArrayBuffer>();
   private aiUnavailable = false;
   private rateLimitedUntil = 0;
   private lastRateLimitMessage = '';
@@ -51,6 +52,16 @@ export class CharacterSpeechEngine {
   private onSpeakingChange: (characterId: string | null) => void;
   private onPulse: (value: number) => void;
   private onStatusChange?: (status: SpeechStatus) => void;
+  private shouldPlayLocally: () => boolean = () => true;
+  private onDispatchAudio?: (payload: { charId: string; audioBase64: string; volume: number }) => void;
+  private onDispatchFallback?: (payload: {
+    charId: string;
+    text: string;
+    lang: string;
+    gender: VoiceGender;
+    volume: number;
+  }) => void;
+  private onStopAudio?: () => void;
 
   constructor(
     onSpeakingChange: (characterId: string | null) => void,
@@ -60,6 +71,32 @@ export class CharacterSpeechEngine {
     this.onSpeakingChange = onSpeakingChange;
     this.onPulse = onPulse;
     this.onStatusChange = onStatusChange;
+  }
+
+  setAudioSyncHooks(hooks: {
+    shouldPlayLocally: () => boolean;
+    onDispatchAudio?: (payload: { charId: string; audioBase64: string; volume: number }) => void;
+    onDispatchFallback?: (payload: {
+      charId: string;
+      text: string;
+      lang: string;
+      gender: VoiceGender;
+      volume: number;
+    }) => void;
+    onStopAudio?: () => void;
+  }) {
+    this.shouldPlayLocally = hooks.shouldPlayLocally;
+    this.onDispatchAudio = hooks.onDispatchAudio;
+    this.onDispatchFallback = hooks.onDispatchFallback;
+    this.onStopAudio = hooks.onStopAudio;
+  }
+
+  unlockAudio() {
+    try {
+      this.ensureAudioContext();
+    } catch {
+      // ignore if browser blocks audio context creation
+    }
   }
 
   getLocalTtsConfig(): LocalTtsConfig {
@@ -244,6 +281,17 @@ export class CharacterSpeechEngine {
       bytes[i] = bin.charCodeAt(i);
     }
     return bytes.buffer;
+  }
+
+  private arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, i + chunkSize);
+      binary += String.fromCharCode(...sub);
+    }
+    return window.btoa(binary);
   }
 
   async speak(
@@ -568,15 +616,21 @@ export class CharacterSpeechEngine {
     }
   }
 
-  private async playWavBuffer(
-    wavBuf: ArrayBuffer,
-    volume: number,
-    myGen: number,
-    statusNote: string,
-    onEnd?: () => void
-  ) {
+  async playRemoteWavBase64(characterId: string, audioBase64: string, volume = 0.9) {
+    this.stopInternal(false);
+    const myGen = this.generation;
+    this.activeCharId = characterId;
+    this.onSpeakingChange(characterId);
     try {
+      const wavBuf = this.base64ToArrayBuffer(audioBase64);
       const ctx = this.ensureAudioContext();
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch {
+          // ignore if blocked
+        }
+      }
       const decoded = await ctx.decodeAudioData(wavBuf);
       if (myGen !== this.generation) return;
 
@@ -591,12 +645,95 @@ export class CharacterSpeechEngine {
       analyser.smoothingTimeConstant = 0.55;
       this.analyser = analyser;
 
+      source.connect(analyser);
       source.connect(gain);
-      gain.connect(analyser);
-      analyser.connect(ctx.destination);
+      gain.connect(ctx.destination);
 
       this.activeSource = source;
-      this.onStatusChange?.({ kind: 'ai-speaking', note: statusNote });
+      const timeData = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (myGen !== this.generation || !this.analyser) return;
+        this.analyser.getByteTimeDomainData(timeData);
+        let sumSq = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const norm = (timeData[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / timeData.length);
+        this.onPulse(Math.min(1, Math.max(0, rms * 3.8)));
+        this.rafId = window.requestAnimationFrame(tick);
+      };
+      this.rafId = window.requestAnimationFrame(tick);
+
+      source.onended = () => {
+        if (myGen === this.generation) {
+          this.finish();
+        }
+      };
+      source.start(0);
+    } catch {
+      if (myGen === this.generation) {
+        this.finish();
+      }
+    }
+  }
+
+  private async playWavBuffer(
+    wavBuf: ArrayBuffer,
+    volume: number,
+    myGen: number,
+    statusNote: string,
+    onEnd?: () => void,
+    statusKind: SpeechStatusKind = 'ai-speaking'
+  ) {
+    try {
+      const dispatchClone = this.onDispatchAudio ? wavBuf.slice(0) : null;
+      if (dispatchClone && this.onDispatchAudio && this.activeCharId) {
+        this.onDispatchAudio({
+          charId: this.activeCharId,
+          audioBase64: this.arrayBufferToBase64(dispatchClone),
+          volume,
+        });
+      }
+
+      const playLocally = this.shouldPlayLocally();
+      const ctx = this.ensureAudioContext();
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch {
+          // ignore if blocked
+        }
+      }
+      const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+      if (myGen !== this.generation) return;
+
+      if (this.pulseTimer !== null) {
+        window.clearInterval(this.pulseTimer);
+        this.pulseTimer = null;
+      }
+
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+
+      // Feed analyser directly so lip-sync stays live even when local speaker output is muted
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.55;
+      this.analyser = analyser;
+
+      const gain = ctx.createGain();
+      gain.gain.value = playLocally ? Math.max(0, Math.min(1, volume)) : 0;
+
+      source.connect(analyser);
+      source.connect(gain);
+      gain.connect(ctx.destination);
+
+      this.activeSource = source;
+      this.onStatusChange?.({
+        kind: statusKind,
+        note: playLocally ? statusNote : `${statusNote} → OBS`,
+      });
 
       const timeData = new Uint8Array(analyser.frequencyBinCount);
       const tick = () => {
@@ -656,6 +793,14 @@ export class CharacterSpeechEngine {
     return best;
   }
 
+  private storeFallbackCache(key: string, buf: ArrayBuffer) {
+    if (this.fallbackCache.size >= 64) {
+      const firstKey = this.fallbackCache.keys().next().value;
+      if (firstKey !== undefined) this.fallbackCache.delete(firstKey);
+    }
+    this.fallbackCache.set(key, buf.slice(0));
+  }
+
   private speakFallback(
     clean: string,
     voiceConfig: VoiceConfig,
@@ -665,8 +810,68 @@ export class CharacterSpeechEngine {
     onEnd?: () => void
   ) {
     if (myGen !== this.generation) return;
-    this.onStatusChange?.({ kind, note });
+    const accentMeta = VOICE_ACCENTS.find((a) => a.value === voiceConfig.accent);
+    const targetLang = accentMeta?.browserLang ?? 'en-US';
+    const targetVol = Math.max(0, Math.min(1, voiceConfig.volume));
+    const fbKey = `${targetLang}|${clean}`;
 
+    // 1. Instant Web Audio replay from cache (guaranteed broadcast to OBS Studio mixer!)
+    const cachedFb = this.fallbackCache.get(fbKey);
+    if (cachedFb) {
+      void this.playWavBuffer(cachedFb.slice(0), targetVol, myGen, note, onEnd, kind);
+      return;
+    }
+
+    this.onStatusChange?.({ kind, note });
+    this.ensureAudioContext();
+
+    // 2. Synthesize real MP3/WAV via /api/tts-fallback so BOTH browser and OBS Browser Source capture it via Web Audio.
+    const fbController = new AbortController();
+    this.abortController = fbController;
+
+    void fetch('/api/tts-fallback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: fbController.signal,
+      body: JSON.stringify({
+        text: clean,
+        lang: targetLang,
+        gender: voiceConfig.gender ?? 'neutral',
+      }),
+    })
+      .then(async (res) => {
+        if (myGen !== this.generation) return;
+        if (!res.ok) throw new Error('Fallback TTS unavailable');
+        const data = (await res.json()) as { audioBase64?: string };
+        if (!data.audioBase64) throw new Error('Empty fallback audio');
+        const audioBuf = this.base64ToArrayBuffer(data.audioBase64);
+        this.storeFallbackCache(fbKey, audioBuf);
+        if (myGen !== this.generation) return;
+        await this.playWavBuffer(audioBuf, targetVol, myGen, note, onEnd, kind);
+      })
+      .catch((err: unknown) => {
+        if (myGen !== this.generation || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        // 3. Last-resort OS speechSynthesis (only if server audio fallback is unreachable)
+        this.speakWithSpeechSynthesis(clean, voiceConfig, targetLang, targetVol, myGen, onEnd);
+      })
+      .finally(() => {
+        if (this.abortController === fbController) {
+          this.abortController = null;
+        }
+      });
+  }
+
+  private speakWithSpeechSynthesis(
+    clean: string,
+    voiceConfig: VoiceConfig,
+    targetLang: string,
+    targetVol: number,
+    myGen: number,
+    onEnd?: () => void
+  ) {
+    if (myGen !== this.generation) return;
     let phase = 0;
     this.pulseTimer = window.setInterval(() => {
       phase += 0.5;
@@ -681,14 +886,22 @@ export class CharacterSpeechEngine {
       return;
     }
 
-    const accentMeta = VOICE_ACCENTS.find((a) => a.value === voiceConfig.accent);
-    const targetLang = accentMeta?.browserLang ?? 'en-US';
+    if (this.activeCharId && this.onDispatchFallback) {
+      this.onDispatchFallback({
+        charId: this.activeCharId,
+        text: clean,
+        lang: targetLang,
+        gender: voiceConfig.gender ?? 'neutral',
+        volume: targetVol,
+      });
+    }
+
     const utt = new SpeechSynthesisUtterance(clean);
     utt.lang = targetLang;
     // Keep pitch strictly conversational (1.0) so fallback never sounds sing-songy.
     utt.pitch = 1.0;
     utt.rate = 1.0;
-    utt.volume = Math.max(0, Math.min(1, voiceConfig.volume));
+    utt.volume = this.shouldPlayLocally() ? targetVol : 0;
 
     const match = this.pickBestFallbackVoice(
       this.synth.getVoices(),
@@ -711,6 +924,43 @@ export class CharacterSpeechEngine {
       this.synth.speak(utt);
     } catch {
       if (myGen === this.generation) this.finish(onEnd);
+    }
+  }
+
+  playRemoteFallbackSpeech(
+    characterId: string,
+    text: string,
+    lang: string,
+    gender: VoiceGender,
+    volume = 0.9
+  ) {
+    this.stopInternal(false);
+    const myGen = this.generation;
+    this.activeCharId = characterId;
+    this.onSpeakingChange(characterId);
+    if (!this.synth) {
+      window.setTimeout(() => {
+        if (myGen === this.generation) this.finish();
+      }, Math.min(6000, Math.max(1200, text.length * 60)));
+      return;
+    }
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.lang = lang || 'en-US';
+    utt.pitch = 1.0;
+    utt.rate = 1.0;
+    utt.volume = Math.max(0, Math.min(1, volume));
+    const match = this.pickBestFallbackVoice(this.synth.getVoices(), utt.lang, gender);
+    if (match) utt.voice = match;
+    utt.onend = () => {
+      if (myGen === this.generation) this.finish();
+    };
+    utt.onerror = () => {
+      if (myGen === this.generation) this.finish();
+    };
+    try {
+      this.synth.speak(utt);
+    } catch {
+      if (myGen === this.generation) this.finish();
     }
   }
 
@@ -749,7 +999,7 @@ export class CharacterSpeechEngine {
     onEnd?.();
   }
 
-  stop() {
+  private stopInternal(notifyRemote: boolean) {
     this.generation++;
     this.clearTimersAndAudio();
     if (this.synth) {
@@ -765,5 +1015,12 @@ export class CharacterSpeechEngine {
       this.onSpeakingChange(null);
     }
     this.onStatusChange?.({ kind: 'idle', note: null });
+    if (notifyRemote) {
+      this.onStopAudio?.();
+    }
+  }
+
+  stop() {
+    this.stopInternal(true);
   }
 }

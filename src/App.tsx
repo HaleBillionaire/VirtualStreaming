@@ -276,6 +276,15 @@ export default function App() {
     const list = loadInitialCharacters();
     return list.find((c) => c.id === 'char-verdant')?.id ?? list.find((c) => c.onStage)?.id ?? list[0].id;
   });
+  const [selectedPlatform, setSelectedPlatform] = useState<StreamPlatform>(() => {
+    const list = loadInitialCharacters();
+    const initial =
+      list.find((c) => c.id === 'char-verdant') ?? list.find((c) => c.onStage) ?? list[0];
+    if (initial?.channel?.mode === 'dedicated' && initial.channel.platform !== 'live') {
+      return initial.channel.platform;
+    }
+    return 'youtube';
+  });
 
   const [stageTheme, setStageTheme] = useState<StageTheme>(() => {
     if (obsParams.initialBg) return obsParams.initialBg;
@@ -428,9 +437,9 @@ export default function App() {
   );
 
   const obsUrl = useMemo(() => {
-    if (typeof window === 'undefined') return `http://localhost:3000/?obs=1&bg=${stageTheme}`;
-    return `${window.location.origin}/?obs=1&bg=${stageTheme}`;
-  }, [stageTheme]);
+    if (typeof window === 'undefined') return 'http://localhost:3000/?obs=1';
+    return `${window.location.origin}/?obs=1`;
+  }, []);
 
   // Ensure <html> stays strictly alpha-zero transparent in OBS transparent mode
   useEffect(() => {
@@ -622,12 +631,69 @@ export default function App() {
           speakingCharIdRef.current = charId ?? null;
           setSpeakingCharacterId(charId ?? null);
           speechPulseRef.current = typeof pulse === 'number' ? pulse : 0;
+        } else if (msg.type === 'audioAsmr' && msg.payload) {
+          const p = msg.payload as {
+            kind?: 'emote' | 'character';
+            emote?: EmoteType;
+            preset?: CharacterAsmrConfig['preset'];
+            volume?: number;
+            customAudioDataUrl?: string;
+            voiceEnabled?: boolean;
+          };
+          const vol = typeof p.volume === 'number' ? Math.max(0, Math.min(1, p.volume)) : 0.45;
+          if (p.kind === 'emote' && p.emote) {
+            const cfg = emoteConfigsRef.current[p.emote];
+            asmrEngine.playPreset(
+              p.preset ?? cfg?.asmrPreset ?? 'softChime',
+              vol,
+              p.customAudioDataUrl ?? cfg?.customAsmrDataUrl,
+              { fromRemote: true }
+            );
+          } else if (p.preset && p.preset !== 'none' && p.voiceEnabled !== false) {
+            asmrEngine.playPreset(p.preset, vol, p.customAudioDataUrl, { fromRemote: true });
+          }
+        } else if (msg.type === 'audioSpeech' && msg.payload) {
+          const { charId, audioBase64, volume } = msg.payload as {
+            charId?: string;
+            audioBase64?: string;
+            volume?: number;
+          };
+          if (charId && typeof audioBase64 === 'string' && audioBase64.length > 0) {
+            void speechRef.current?.playRemoteWavBase64(charId, audioBase64, volume ?? 0.9);
+          }
+        } else if (msg.type === 'audioFallbackSpeech' && msg.payload) {
+          const { charId, text, lang, gender, volume } = msg.payload as {
+            charId?: string;
+            text?: string;
+            lang?: string;
+            gender?: VoiceGender;
+            volume?: number;
+          };
+          if (charId && typeof text === 'string' && text.trim()) {
+            speechRef.current?.playRemoteFallbackSpeech(
+              charId,
+              text,
+              lang ?? 'en-US',
+              gender ?? 'neutral',
+              volume ?? 0.9
+            );
+          }
+        } else if (msg.type === 'audioStop') {
+          speechRef.current?.stop();
         }
       } catch {
         // ignore malformed SSE chunk
       }
     };
+    const unlockObsAudio = () => {
+      asmrEngine.unlock();
+      speechRef.current?.unlockAudio();
+    };
+    window.addEventListener('pointerdown', unlockObsAudio, { passive: true });
+    window.addEventListener('keydown', unlockObsAudio, { passive: true });
     return () => {
+      window.removeEventListener('pointerdown', unlockObsAudio);
+      window.removeEventListener('keydown', unlockObsAudio);
       source.close();
     };
   }, [obsParams.isObsMode, obsParams.explicitBg]);
@@ -653,6 +719,33 @@ export default function App() {
         }
       }
     );
+    if (!obsParams.isObsMode) {
+      // Always play locally AND always mirror every sound the browser generates straight to OBS
+      engine.setAudioSyncHooks({
+        shouldPlayLocally: () => true,
+        onDispatchAudio: (payload) => {
+          emitObsEvent('audioSpeech', payload);
+        },
+        onDispatchFallback: (payload) => {
+          emitObsEvent('audioFallbackSpeech', payload);
+        },
+        onStopAudio: () => {
+          emitObsEvent('audioStop', null);
+        },
+      });
+      asmrEngine.setAudioSyncHooks({
+        shouldPlayLocally: () => true,
+        onDispatchAsmr: (payload) => {
+          emitObsEvent('audioAsmr', {
+            kind: 'character',
+            preset: payload.preset,
+            volume: payload.volume,
+            customAudioDataUrl: payload.customAudioDataUrl,
+            voiceEnabled: true,
+          });
+        },
+      });
+    }
     speechRef.current = engine;
     return () => {
       engine.stop();
@@ -663,7 +756,23 @@ export default function App() {
         window.clearInterval(samplePulseTimerRef.current);
       }
     };
-  }, []);
+  }, [emitObsEvent, obsParams.isObsMode]);
+
+  const triggerCharacterAsmrRouted = useCallback(
+    (char: VTuberCharacter) => {
+      if (obsParams.isObsMode) return;
+      asmrEngine.playCharacterAsmr(char.asmr, char.voice.enabled !== false);
+    },
+    [obsParams.isObsMode]
+  );
+
+  const triggerEmoteAsmrRouted = useCallback(
+    (emote: EmoteType, customEmote: EmoteCustomConfig | undefined) => {
+      if (obsParams.isObsMode || !emoteAsmrEnabledRef.current) return;
+      asmrEngine.playEmoteAsmr(emote, customEmote, emoteAsmrVolumeRef.current);
+    },
+    [obsParams.isObsMode]
+  );
 
   const getPriorityRank = useCallback((source: SpeechSource, mode: SpeechPriorityMode): number => {
     if (source === 'manual') return 100;
@@ -738,7 +847,7 @@ export default function App() {
           if (!char) return;
           currentSourceRef.current = 'manual';
           setCurrentSpeechSource('manual');
-          asmrEngine.playCharacterAsmr(char.asmr, char.voice.enabled !== false);
+          triggerCharacterAsmrRouted(char);
           void speechRef.current.speak(char.id, clean, char.voice, char.mood, () => {
             startNextQueuedSpeech();
           });
@@ -786,13 +895,29 @@ export default function App() {
   }, []);
 
   const resolveCharacterForPlatform = useCallback((platform?: StreamPlatform | 'local'): string => {
-    if (platform && platform !== 'local') {
+    // 'live' (Live Stream) is global — whichever character is selected can speak on it.
+    if (platform && platform !== 'local' && platform !== 'live') {
       const dedicated = charactersRef.current.find(
         (c) => c.onStage && c.channel?.mode === 'dedicated' && c.channel.platform === platform
       );
       if (dedicated) return dedicated.id;
     }
     return activeCharIdRef.current;
+  }, []);
+
+  const handleSelectPlatform = useCallback((platform: StreamPlatform) => {
+    setSelectedPlatform(platform);
+    // Live Stream is the exception — keep whichever character is currently selected.
+    if (platform === 'live') return;
+    const list = charactersRef.current;
+    const dedicated =
+      list.find(
+        (c) => c.onStage && c.channel?.mode === 'dedicated' && c.channel.platform === platform
+      ) ??
+      list.find((c) => c.channel?.mode === 'dedicated' && c.channel.platform === platform);
+    if (dedicated) {
+      setActiveCharacterId(dedicated.id);
+    }
   }, []);
 
   const emitCallout = useCallback(
@@ -1210,6 +1335,12 @@ export default function App() {
   );
 
   const updateActiveChannel = useCallback((patch: Partial<CharacterChannelBinding>) => {
+    const current = charactersRef.current.find((c) => c.id === activeCharIdRef.current);
+    const nextMode = patch.mode ?? current?.channel?.mode ?? 'global';
+    const nextPlatform = patch.platform ?? current?.channel?.platform ?? 'youtube';
+    if (nextMode === 'dedicated' && nextPlatform !== 'live') {
+      setSelectedPlatform(nextPlatform);
+    }
     setCharacters((prev) =>
       prev.map((c) =>
         c.id === activeCharIdRef.current
@@ -1306,9 +1437,10 @@ export default function App() {
   const handlePlayVoiceSample = useCallback(() => {
     const char = charactersRef.current.find((c) => c.id === activeCharIdRef.current);
     if (!char || !modulatorRef.current) return;
+    const mod = char.voice.modulation ?? VOICE_MOD_PRESETS.natural.mod;
     const ok = modulatorRef.current.playSampleModulated(
       char.id,
-      char.voice.modulation ?? VOICE_MOD_PRESETS.natural.mod,
+      mod,
       char.voice.volume,
       (active) => {
         if (samplePulseTimerRef.current !== null) {
@@ -1324,12 +1456,48 @@ export default function App() {
           setSpeakingCharacterId(null);
           speechPulseRef.current = 0;
         }
-      }
+      },
+      true
     );
     if (!ok) {
       setVoiceStatusNote('Re-upload or record a voice clip in this session to preview playback.');
+      return;
     }
-  }, []);
+    if (!obsParams.isObsMode) {
+      void modulatorRef.current.renderSampleToWavBase64(char.id, mod).then((b64) => {
+        if (b64) {
+          emitObsEvent('audioSpeech', {
+            charId: char.id,
+            audioBase64: b64,
+            volume: char.voice.volume,
+          });
+        }
+      });
+    }
+  }, [emitObsEvent, obsParams.isObsMode]);
+
+  const handleSelectCharacter = useCallback(
+    (id: string) => {
+      setActiveCharacterId(id);
+      const char = charactersRef.current.find((c) => c.id === id);
+      if (!char) return;
+      // Clicking a dedicated character auto-selects their platform (except 'live', which is for any character)
+      if (char.channel?.mode === 'dedicated' && char.channel.platform !== 'live') {
+        setSelectedPlatform(char.channel.platform);
+      }
+      if (obsParams.isObsMode) return;
+      stageRef.current?.triggerAction(id, 'wave');
+      emitObsEvent('action', { charId: id, action: 'wave' });
+      if (char.voice.enabled !== false) {
+        // speakText triggers their ASMR once and speaks their name
+        speakText(id, char.name, 'manual');
+      } else {
+        // Character is muted -> still buzz their ASMR sound on click (no TTS prompt sent!)
+        asmrEngine.playCharacterAsmr(char.asmr, true);
+      }
+    },
+    [emitObsEvent, obsParams.isObsMode, speakText]
+  );
 
   const triggerAction = useCallback(
     (action: ExpressionAction) => {
@@ -1337,12 +1505,12 @@ export default function App() {
       const char = charactersRef.current.find((c) => c.id === charId);
       if (char) {
         // Respect voice mute: character's own ASMR is muted when character voice is OFF
-        asmrEngine.playCharacterAsmr(char.asmr, char.voice.enabled !== false);
+        triggerCharacterAsmrRouted(char);
       }
       stageRef.current?.triggerAction(charId, action);
       emitObsEvent('action', { charId, action });
     },
-    [emitObsEvent]
+    [emitObsEvent, triggerCharacterAsmrRouted]
   );
 
   /**
@@ -1377,9 +1545,7 @@ export default function App() {
       emitObsEvent('emote', { charId, emote, count });
 
       // Always play emote ASMR cue (Like/Sub/Follow/Cheer/Heart) EVEN if character voice is OFF/muted!
-      if (!obsParams.isObsMode && emoteAsmrEnabledRef.current) {
-        asmrEngine.playEmoteAsmr(emote, customEmote, emoteAsmrVolumeRef.current);
-      }
+      triggerEmoteAsmrRouted(emote, customEmote);
 
       const platLabelText = platform ? platNames[platform] ?? platform : 'live stream';
       const applyTokens = (tpl: string) =>
@@ -1441,7 +1607,7 @@ export default function App() {
 
       speakText(charId, line, 'engage');
     },
-    [speakText, resolveCharacterForPlatform, emitObsEvent, emitCallout, obsParams.isObsMode]
+    [speakText, resolveCharacterForPlatform, emitObsEvent, emitCallout, triggerEmoteAsmrRouted]
   );
 
   const cycleActiveCharacter = useCallback(() => {
@@ -1449,7 +1615,12 @@ export default function App() {
     const pool = onStage.length > 0 ? onStage : charactersRef.current;
     const idx = pool.findIndex((c) => c.id === activeCharIdRef.current);
     const next = pool[(idx + 1) % pool.length];
-    if (next) setActiveCharacterId(next.id);
+    if (next) {
+      setActiveCharacterId(next.id);
+      if (next.channel?.mode === 'dedicated' && next.channel.platform !== 'live') {
+        setSelectedPlatform(next.channel.platform);
+      }
+    }
   }, []);
 
   const cycleTheme = useCallback(() => {
@@ -1465,12 +1636,12 @@ export default function App() {
         if (c.id !== id) return c;
         const nextOnStage = !c.onStage;
         if (nextOnStage) {
-          asmrEngine.playCharacterAsmr(c.asmr, c.voice.enabled !== false);
+          triggerCharacterAsmrRouted(c);
         }
         return { ...c, onStage: nextOnStage };
       })
     );
-  }, []);
+  }, [triggerCharacterAsmrRouted]);
 
   const showAllCharacters = useCallback(() => {
     setCharacters((prev) => prev.map((c) => (c.onStage ? c : { ...c, onStage: true })));
@@ -1572,16 +1743,16 @@ export default function App() {
           triggerAction('cheer');
           break;
         case 'L':
-          handleTriggerCta('like');
+          handleTriggerCta('like', undefined, selectedPlatform);
           break;
         case 'U':
-          handleTriggerCta('subscribe');
+          handleTriggerCta('subscribe', undefined, selectedPlatform);
           break;
         case 'O':
-          handleTriggerCta('follow');
+          handleTriggerCta('follow', undefined, selectedPlatform);
           break;
         case 'K':
-          handleTriggerCta('cheer');
+          handleTriggerCta('cheer', undefined, selectedPlatform);
           break;
         case 'V':
           void toggleMic();
@@ -1600,6 +1771,7 @@ export default function App() {
     cycleActiveCharacter,
     cycleTheme,
     handleTriggerCta,
+    selectedPlatform,
     showAllCharacters,
     toggleCharacterOnStage,
     toggleMic,
@@ -1878,7 +2050,7 @@ export default function App() {
           ref={stageRef}
           characters={characters}
           activeCharacterId={activeCharacter.id}
-          onSelectCharacter={(id) => setActiveCharacterId(id)}
+          onSelectCharacter={handleSelectCharacter}
           stageTheme={stageTheme}
           cameraPreset={cameraPreset}
           micLevelRef={micLevelRef}
@@ -1961,7 +2133,7 @@ export default function App() {
           onClose={() => setStudioOpen(false)}
           characters={characters}
           activeCharacter={activeCharacter}
-          onSelectCharacter={setActiveCharacterId}
+          onSelectCharacter={handleSelectCharacter}
           onToggleOnStage={toggleCharacterOnStage}
           onToggleCharacterVoice={toggleCharacterVoice}
           onUpdateCharacterHotkey={updateCharacterHotkey}
@@ -2054,6 +2226,8 @@ export default function App() {
           onUpdateMood={updateActiveCharacterMood}
           onTriggerAction={triggerAction}
           onTriggerCta={handleTriggerCta}
+          selectedPlatform={selectedPlatform}
+          onSelectPlatform={handleSelectPlatform}
           welcomeEnabled={welcomeEnabled}
           onToggleWelcomeEnabled={() => setWelcomeEnabled((v) => !v)}
           calloutsEnabled={calloutsEnabled}

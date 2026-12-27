@@ -90,6 +90,8 @@ interface LiveStreamPanelProps {
   onTriggerAction: (action: ExpressionAction) => void;
   // Engagement & Welcome
   onTriggerCta: (emote: EmoteType, viewerName?: string, platform?: StreamPlatform) => void;
+  selectedPlatform: StreamPlatform;
+  onSelectPlatform: (p: StreamPlatform) => void;
   welcomeEnabled: boolean;
   onToggleWelcomeEnabled: () => void;
   calloutsEnabled: boolean;
@@ -176,7 +178,8 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
 
   // Engage state
   const [supporterName, setSupporterName] = useState('');
-  const [supporterPlatform, setSupporterPlatform] = useState<StreamPlatform>('youtube');
+  const supporterPlatform = props.selectedPlatform;
+  const setSupporterPlatform = props.onSelectPlatform;
   const [recentShoutouts, setRecentShoutouts] = useState<
     Array<{ id: string; name: string; emote: EmoteType; platform: StreamPlatform }>
   >([]);
@@ -657,6 +660,11 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                   </button>
                 ))}
               </div>
+              {supporterPlatform === 'live' && (
+                <p className="text-[10px] text-amber-200/80">
+                  Live Stream applies to any selected character ({character.name}).
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">
@@ -1368,7 +1376,7 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
             <div className="space-y-1.5 pt-2 border-t border-white/10">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-semibold text-white">
-                  Streaming Studio URL ({STAGE_THEMES.find((t) => t.value === props.stageTheme)?.label ?? props.stageTheme})
+                  Live Streaming Studio URL (Follows Background)
                 </span>
                 <button
                   type="button"
@@ -1390,7 +1398,7 @@ export function LiveStreamPanel(props: LiveStreamPanelProps) {
                 </button>
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
-                URL updates automatically with your selected Stage Background above. Paste into OBS / Streamlabs Browser Source (1920×1080).
+                One permanent URL for OBS / Streamlabs Browser Source (1920×1080). Changing Stage Background above updates OBS live—no need to change the URL. All app audio transmits to OBS automatically.
               </p>
               {urlCheckResult && (
                 <p

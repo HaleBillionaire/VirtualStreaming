@@ -17,7 +17,7 @@
         var p = new URLSearchParams(window.location.search);
         var isObs = p.get('obs') === '1' || p.get('obs') === 'true';
         var bg = p.get('bg');
-        if ((isObs && (!bg || bg === 'transparent')) || bg === 'transparent') {
+        if ((isObs && (!bg || bg === 'transparent' || bg === 'live')) || bg === 'transparent') {
           document.documentElement.classList.add('obs-transparent-mode');
           document.documentElement.style.background = 'transparent';
         }

@@ -205,6 +205,8 @@ export type SpeechPriorityMode = 'engage' | 'mic' | 'story' | 'chat';
 
 export type SpeechSource = 'engage' | 'mic' | 'story' | 'chat' | 'reply' | 'manual';
 
+export type AudioOutputTarget = 'local' | 'obs' | 'both';
+
 export type VoiceSpeedMode = 'fast' | 'instant' | 'studio';
 
 export interface VoiceConfig {

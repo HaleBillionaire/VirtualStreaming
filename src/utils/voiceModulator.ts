@@ -41,7 +41,7 @@ export class VoiceModulatorEngine {
   }
 
   private buildEffectChain(
-    ctx: AudioContext,
+    ctx: BaseAudioContext,
     input: AudioNode,
     mod: VoiceModulation,
     volume: number
@@ -177,7 +177,8 @@ export class VoiceModulatorEngine {
     charId: string,
     mod: VoiceModulation,
     volume: number,
-    onSpeaking?: (active: boolean) => void
+    onSpeaking?: (active: boolean) => void,
+    playLocally = true
   ): boolean {
     const buf = this.sampleBuffers.get(charId);
     if (!buf) return false;
@@ -189,7 +190,7 @@ export class VoiceModulatorEngine {
     // True pitch shift playback rate from semitones (-12 to +12)
     source.playbackRate.value = Math.pow(2, mod.pitchShift / 12);
 
-    const chain = this.buildEffectChain(ctx, source, mod, volume);
+    const chain = this.buildEffectChain(ctx, source, mod, playLocally ? volume : 0);
     chain.output.connect(ctx.destination);
 
     this.activePlaybackSource = source;
@@ -203,6 +204,62 @@ export class VoiceModulatorEngine {
     };
     source.start();
     return true;
+  }
+
+  async renderSampleToWavBase64(charId: string, mod: VoiceModulation): Promise<string | null> {
+    const buf = this.sampleBuffers.get(charId);
+    if (!buf) return null;
+    try {
+      const rate = Math.pow(2, mod.pitchShift / 12);
+      const duration = Math.min(12, Math.max(0.25, buf.duration / Math.max(0.25, rate)));
+      const sampleRate = 24000;
+      const frameCount = Math.ceil(duration * sampleRate);
+      const offline = new OfflineAudioContext(1, frameCount, sampleRate);
+      const source = offline.createBufferSource();
+      source.buffer = buf;
+      source.playbackRate.value = rate;
+      const chain = this.buildEffectChain(offline, source, mod, 0.9);
+      chain.output.connect(offline.destination);
+      source.start(0);
+      const rendered = await offline.startRendering();
+      chain.cleanup();
+
+      const ch = rendered.getChannelData(0);
+      const wavLen = 44 + ch.length * 2;
+      const ab = new ArrayBuffer(wavLen);
+      const view = new DataView(ab);
+      const writeStr = (off: number, s: string) => {
+        for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, wavLen - 8, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, ch.length * 2, true);
+      let offset = 44;
+      for (let i = 0; i < ch.length; i++) {
+        const s = Math.max(-1, Math.min(1, ch[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        offset += 2;
+      }
+      const bytes = new Uint8Array(ab);
+      const chunk = 0x8000;
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return window.btoa(binary);
+    } catch {
+      return null;
+    }
   }
 
   stopSample() {
